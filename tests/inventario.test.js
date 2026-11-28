@@ -221,3 +221,18 @@ test('empates del 28 nov: "MOTO", paquetes con " + ", varias capacidades; la RAM
     assert.equal(c.invEmparejar([{ modelo: m, cant: 1 }], idx, c.INV_ALIAS).sin.length, 1, m + ': otra capacidad que la del catálogo, no se empata');
   }
 });
+
+// [v1.73.31]
+test('los 34 modelos que el catálogo no maneja ya no salen como sin empatar', () => {
+  const fuera = ['OPPO RENO13 PRO 512GB 5G', 'HONOR MAGIC7 LITE BDL 512GB 5G', 'APPLE IPHONE 13 128GB 4G', 'XIAOMI NOTE 13 PRO 256GB 4G', 'HONOR X5 32GB 4G', 'MOTOROLA MOTO G15 256GB 4G'];
+  for (const m of fuera) assert.equal(c.invEmparejar([{ modelo: m, cant: 1 }], idx, c.INV_ALIAS).sin.length, 0, m);
+  assert.equal(Object.values(c.INV_ALIAS).filter((v) => v === null).length, 39, '5 Samsung excluidos + 34 fuera del catálogo');
+});
+
+test('inventario: se vuelve a revisar al abrir el catálogo cada 30 min; tiendas solo si hubo envío nuevo', () => {
+  const f = extraerFuncion(APP, 'invCargar');
+  assert.match(APP, /var INV_REVISAR_MS = 30 \* 60 \* 1000;/);
+  assert.match(f, /if\(invEstado\.meta !== undefined && Date\.now\(\) - \(invEstado\.leidoTs \|\| 0\) < INV_REVISAR_MS\) return Promise\.resolve\(invEstado\.meta\);/);
+  assert.match(f, /if\(invEstado\.meta && \(!meta \|\| meta\.recibido !== invEstado\.meta\.recibido\)\) invEstado\.docs = \{\};/);
+  assert.match(extraerFuncion(APP, 'invAlAbrirCatalogo'), /Date\.now\(\) - \(invEstado\.leidoTs \|\| 0\) >= INV_REVISAR_MS/);
+});

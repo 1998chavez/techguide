@@ -874,6 +874,20 @@ async function inventario(nav, base) {
     v = await invVista(p);
     chk(tema + ': al volver a entrar, otra vez lo de la tienda (iPhone 17: Black 1, Lavender 1)', v.presionado === 'false' && v.ids.join() === 'ip17' && (await invCols(p)).ip17.join('|') === 'Black 1|Lavender 1', v);
     chk(tema + ': una lectura de _meta y una de su tienda en toda la sesión', v.lecturas.join() === '_meta,ZX2', v.lecturas);
+    // [v1.73.31] Pasan 30 min sin envío nuevo: solo se vuelve a leer _meta
+    await p.evaluate(() => { invEstado.leidoTs -= 31 * 60 * 1000; show('s-home'); showCatalog('ios'); }); await p.waitForTimeout(500);
+    v = await invVista(p);
+    chk(tema + ': 30 min sin envío nuevo: solo vuelve a leer _meta', v.lecturas.join() === '_meta,ZX2,_meta' && v.ids.join() === 'ip17', v.lecturas);
+    // Pasan otros 30 min y llegó un envío nuevo: vuelve a leer su tienda y se ve lo nuevo
+    await p.evaluate((fx) => {
+      const f2 = JSON.parse(JSON.stringify(fx));
+      f2._meta.recibido = '2026-11-27T11:30:00-06:00'; f2._meta.fecha = '2026-11-27'; f2.ZX2.fecha = '2026-11-27';
+      f2.ZX2.equipos.push({ modelo: 'APPLE IPHONE 17 PRO 256GB 5G', cant: 6 });
+      invLeer = async (id) => { window.__lecturas.push(id); return f2[id] ? JSON.parse(JSON.stringify(f2[id])) : null; };
+      invEstado.leidoTs -= 31 * 60 * 1000; show('s-home'); showCatalog('ios');
+    }, INV_FX); await p.waitForTimeout(600);
+    v = await invVista(p);
+    chk(tema + ': envío nuevo: vuelve a leer su tienda y se ve lo nuevo', v.lecturas.join() === '_meta,ZX2,_meta,_meta,ZX2' && v.ids.includes('ip17pro') && v.fecha === 'Inventario al 27 nov', v);
     chk(tema + ': sin errores de página (asesor)', p.errores.length === 0, p.errores);
     await ctx.close();
   }
