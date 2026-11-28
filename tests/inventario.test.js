@@ -48,7 +48,9 @@ test('empareja con el catálogo sin tocarlo', () => {
   };
   for (const [m, id] of Object.entries(casos)) {
     const r = c.invEmparejar([{ modelo: m, cant: 2 }], idx, {});
-    assert.deepEqual(plano(r.porId), { [id]: 2 }, m);
+    // [v1.73.30] El paquete con jersey es el mismo equipo: también muestra sus piezas.
+    const esperado = id === 'hmagic8lite' ? { hmagic8lite: 2, hmagic8litejersey: 2 } : { [id]: 2 };
+    assert.deepEqual(plano(r.porId), esperado, m);
   }
   const antes = fs.readFileSync(path.join(RAIZ, 'catalog.js'), 'utf8');
   c.invIndice(c.TODOS);
@@ -67,7 +69,7 @@ test('lo que no empata sale aparte; INV_ALIAS lo arregla o lo calla (null)', () 
   const r = c.invEmparejar(eq, idx, { 'HONOR X7B 256GB 5G': 'hx7d', 'SAMSUNG GALAXY A16 128GB': null });
   assert.deepEqual(plano(r.porId), { hx7d: 3 }, 'el alias no depende de 4G/5G');
   assert.deepEqual(plano(r.sin), []);
-  assert.deepEqual(plano(c.INV_ALIAS), {}, 'INV_ALIAS arranca vacío');
+  assert.equal(c.INV_ALIAS['XIAOMI 17T PRO REDMI PAD 2 512GB 5G'], 'x17tpro', '[v1.73.30] alias del inventario del 28 nov');
 });
 
 test('quién ve qué tiendas', () => {
@@ -197,4 +199,25 @@ test('buscador de tiendas: todas las palabras, sin acentos, ordenadas por nombre
   assert.equal(n('león plaza'), 'PLAZA NOGAL LEON');
   assert.equal(n('xyz'), '');
   assert.deepEqual(plano(c.invFiltrarTiendas(l, 'silao')), [{ org: 'A', nombre: 'SILAO' }]);
+});
+
+// [v1.73.30] Inventario real del 28 nov: reglas que empatan sin alias
+test('empates del 28 nov: "MOTO", paquetes con " + ", varias capacidades; la RAM no se mezcla', () => {
+  const casos = {
+    'XIAOMI REDMI NOTE 17 128GB 4G': 'xrn17sp', 'MOTOROLA EDGE 70 FUSION 256GB 5G': 'medge70f_npi', 'MOTOROLA EDGE 70 512GB 5G': 'medge70',
+    'MOTOROLA EDGE 70 PRO 512GB 5G': 'medge70pro_w,medge70pro_wc', 'MOTOROLA MOTO G17 256GB 4G': 'mg17', 'MOTOROLA EDGE 60 FUSION 256GB 5G': 'medge60f',
+    'MOTOROLA EDGE 60 PRO 512GB 5G': 'medge60pro,medge60pro_w', 'XIAOMI REDMI A5 64GB 4G': 'xra5', 'MOTOROLA MOTO G06 128GB 4G': 'mg06',
+    'XIAOMI 17T PRO REDMI PAD 2 512GB 5G': 'x17tpro', 'OPPO RENO14 512GB 5G': 'opreno14', 'OPPO FIND X9 PRO 5G': 'opfindx9pro',
+  };
+  for (const [m, ids] of Object.entries(casos)) {
+    assert.equal(Object.keys(plano(c.invEmparejar([{ modelo: m, cant: 1 }], idx, c.INV_ALIAS).porId)).sort().join(), ids, m);
+  }
+  assert.ok(!idx.MOTOROLAEDGE70FUSION256.some((x) => x.id === 'medge70f_12'), 'la versión de 12 GB de RAM no toma las piezas de la normal');
+  for (const m of ['SAMSUNG GALAXY S26 PLUS 512GB 5G', 'SAMSUNG GALAXY A56 256GB 5G', 'SAMSUNG GALAXY A26 128GB 5G', 'SAMSUNG GALAXY A35 128GB 5G', 'SAMSUNG GALAXY A36 128GB 5G']) {
+    const r = c.invEmparejar([{ modelo: m, cant: 1 }], idx, c.INV_ALIAS);
+    assert.deepEqual([Object.keys(plano(r.porId)).length, r.sin.length], [0, 0], m + ': fuera del catálogo a propósito');
+  }
+  for (const m of ['MOTOROLA MOTO G47 256GB 5G', 'OPPO RENO 13 512GB 5G', 'SAMSUNG GALAXY A37 256GB 5G', 'XIAOMI 15T 512GB 5G']) {
+    assert.equal(c.invEmparejar([{ modelo: m, cant: 1 }], idx, c.INV_ALIAS).sin.length, 1, m + ': otra capacidad que la del catálogo, no se empata');
+  }
 });
