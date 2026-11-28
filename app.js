@@ -15947,6 +15947,19 @@ function usoPintar(){
 // importan); el valor, el id del catálogo (o una lista de ids). null = no está en
 // el catálogo a propósito: deja de salir como "sin empatar" en Desarrollador.
 var INV_ALIAS = {
+  // [v1.73.30] Inventario de Bajío del 28 nov.
+  // El correo nombra el equipo junto con su regalo; en el catálogo es el paquete.
+  'XIAOMI 17T PRO REDMI PAD 2 512GB 5G': 'x17tpro',
+  // El catálogo lo nombra con su paquete ("Oppo Reno14 BDL Headphones").
+  'OPPO RENO14 512GB 5G': 'opreno14',
+  // El correo no trae la capacidad; el catálogo solo tiene la de 512 GB.
+  'OPPO FIND X9 PRO 5G': 'opfindx9pro',
+  // Fuera del catálogo por decisión (Samsung excluidos).
+  'SAMSUNG GALAXY S26 PLUS 512GB': null,
+  'SAMSUNG GALAXY A56 256GB': null,
+  'SAMSUNG GALAXY A26 128GB': null,
+  'SAMSUNG GALAXY A35 128GB': null,
+  'SAMSUNG GALAXY A36 128GB': null
 };
 var INV_MESES = ['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'];
 function invSinAcentos(s){ return String(s == null ? '' : s).normalize('NFD').replace(/[̀-ͯ]/g, ''); }
@@ -15968,22 +15981,34 @@ function invFiltrarTiendas(lista, q){
 // porque el catálogo a veces lo trae ("Samsung Galaxy A27") y a veces no ("Samsung A17").
 function invClaveModelo(s){
   var x = ' ' + invSinAcentos(s).toUpperCase() + ' ';
-  x = x.replace(/(\d+)\s*GB\b/g, '$1').replace(/\b[45]G\b/g, ' ').replace(/\bGALAXY\b/g, ' ');
+  // [v1.73.30] "MOTO" también se quita: el catálogo dice "Moto Edge 70" y el correo
+  // "MOTOROLA EDGE 70" (y a veces "MOTOROLA MOTO G47").
+  x = x.replace(/(\d+)\s*GB\b/g, '$1').replace(/\b[45]G\b/g, ' ').replace(/\bGALAXY\b/g, ' ').replace(/\bMOTO\b/g, ' ');
   return x.replace(/[^A-Z0-9]/g, '');
 }
-function invClaveEquipo(d){
+// [v1.73.30] Claves del equipo del catálogo:
+//  - el nombre hasta " + " (paquetes con regalo: "Moto G77 + Moto Buds 2" es el G77;
+//    el correo trae el equipo base);
+//  - una clave por capacidad cuando el catálogo trae varias ("128 GB / 256 GB");
+//  - lo que va después de "·" se queda: "256 GB · 12 GB RAM" es otra versión que el
+//    correo no distingue, y no debe tomar las piezas de la normal.
+function invClavesEquipo(d){
   var marca = invSinAcentos(d && d.brand).toUpperCase().trim();
-  var nombre = invSinAcentos(d && d.name).toUpperCase().trim();
+  var nombre = invSinAcentos(d && d.name).toUpperCase().trim().split(' + ')[0].trim();
   if(marca && nombre.indexOf(marca + ' ') === 0) nombre = nombre.slice(marca.length + 1);
-  return invClaveModelo(marca + ' ' + nombre + ' ' + ((d && d.storage) || ''));
+  var caps = String((d && d.storage) || '').split('/').map(function(x){ return x.trim(); });
+  var ks = [];
+  caps.forEach(function(c){ var k = invClaveModelo(marca + ' ' + nombre + ' ' + c); if(k && ks.indexOf(k) < 0) ks.push(k); });
+  return ks;
 }
+function invClaveEquipo(d){ return invClavesEquipo(d)[0] || ''; }
 // Red del modelo (4G/5G), solo para desempatar: el catálogo tiene dos equipos que
 // difieren solo en eso (Oppo A5 Pro 4G y 5G).
 function invRed(s){ var m = invSinAcentos(s).toUpperCase().match(/\b([45]G)\b/); return m ? m[1] : ''; }
 // clave → [{id, red}] del catálogo (normalmente uno).
 function invIndice(cat){
   var idx = {};
-  (cat || []).forEach(function(d){ var k = invClaveEquipo(d); if(!k) return; (idx[k] = idx[k] || []).push({ id: d.id, red: invRed(d.name) }); });
+  (cat || []).forEach(function(d){ invClavesEquipo(d).forEach(function(k){ (idx[k] = idx[k] || []).push({ id: d.id, red: invRed(d.name) }); }); });
   return idx;
 }
 // Equipos de una tienda → piezas por id del catálogo y lo que no empató.
