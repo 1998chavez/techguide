@@ -15959,7 +15959,44 @@ var INV_ALIAS = {
   'SAMSUNG GALAXY A56 256GB': null,
   'SAMSUNG GALAXY A26 128GB': null,
   'SAMSUNG GALAXY A35 128GB': null,
-  'SAMSUNG GALAXY A36 128GB': null
+  'SAMSUNG GALAXY A36 128GB': null,
+  // [v1.73.31] Modelos que el catálogo no maneja (Diego, 28 nov): se callan en Desarrollador.
+  // Siguen visibles a propósito los que el catálogo tiene en otra capacidad (Moto G47 256,
+  // Reno 13 512, Galaxy A37 256, Xiaomi 15T 512, Redmi Note 15 Pro 512).
+  'OPPO RENO13 PRO 512GB': null,
+  'HONOR MAGIC7 LITE BDL 512GB': null,
+  'XIAOMI REDMI 14T 512GB': null,
+  'OPPO FIND X8 PRO 512GB': null,
+  'XIAOMI REDMI NOTE 14 PRO 256GB': null,
+  'APPLE IPHONE 13 128GB': null,
+  'HONOR 400 512GB': null,
+  'XIAOMI REDMI NOTE 14 256GB': null,
+  'MOTOROLA MOTO G15 256GB': null,
+  'HONOR 400 LITE 256GB': null,
+  'SAMSUNG GALAXY S25 EDGE 256GB': null,
+  'HONOR X6A 128GB': null,
+  'XIAOMI REDMI 14C 128GB': null,
+  'APPLE IPHONE 14 128GB': null,
+  'APPLE IPHONE 16 PRO MAX 256GB': null,
+  'GOOGLE PIXEL 9A 128GB': null,
+  'HONOR 90 256GB': null,
+  'HONOR X5 32GB': null,
+  'HONOR X6B 256GB': null,
+  'HONOR X7C 256GB': null,
+  'HONOR X8C 512GB': null,
+  'MOTOROLA EDGE 50 512GB': null,
+  'MOTOROLA G54 256GB': null,
+  'MOTOROLA G84 256GB': null,
+  'OPPO A38 128GB': null,
+  'OPPO A40 256GB': null,
+  'OPPO A78 256GB': null,
+  'OPPO A80 256GB': null,
+  'OPPO RENO 10 256GB': null,
+  'OPPO RENO 11 256GB': null,
+  'SAMSUNG GALAXY A15 128GB': null,
+  'SAMSUNG GALAXY A54 128GB': null,
+  'XIAOMI NOTE 13 256GB': null,
+  'XIAOMI NOTE 13 PRO 256GB': null
 };
 var INV_MESES = ['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'];
 function invSinAcentos(s){ return String(s == null ? '' : s).normalize('NFD').replace(/[̀-ͯ]/g, ''); }
@@ -16119,7 +16156,7 @@ function invSinEmpatar(docs, idx, alias){
 // </inv-puro>
 
 // Estado de la sesión. meta: undefined = sin leer; null = no hay inventario.
-var invEstado = { de: '', meta: undefined, cargando: null, tiendas: [], org: '', docs: {}, todos: false };
+var invEstado = { de: '', meta: undefined, cargando: null, tiendas: [], org: '', docs: {}, todos: false, leidoTs: 0 };
 // Lecturas de Firestore (se sustituyen en pruebas).
 var invLeer = async function(id){
   await loadFirebase();
@@ -16134,14 +16171,21 @@ var invLeerTodos = async function(){
 };
 var _invIdx = null;
 function invIdx(){ return _invIdx || (_invIdx = invIndice(CAT.ios.concat(CAT.android))); }
+// [v1.73.31] El inventario llega a media mañana y casi nadie cierra la app: al abrir el
+// catálogo, si ya pasaron 30 min, se vuelve a leer _meta (una lectura). Solo si llegó un
+// envío nuevo (otro "recibido") se vuelven a leer las tiendas.
+var INV_REVISAR_MS = 30 * 60 * 1000;
 function invCargar(){
   var yo = _meAttuid();
-  if(invEstado.de !== yo) invEstado = { de: yo, meta: undefined, cargando: null, tiendas: [], org: '', docs: {}, todos: false };
+  if(invEstado.de !== yo) invEstado = { de: yo, meta: undefined, cargando: null, tiendas: [], org: '', docs: {}, todos: false, leidoTs: 0 };
   if(invEstado.cargando) return invEstado.cargando;
   if(!yo) return Promise.resolve(null);
+  if(invEstado.meta !== undefined && Date.now() - (invEstado.leidoTs || 0) < INV_REVISAR_MS) return Promise.resolve(invEstado.meta);
   invEstado.cargando = (async function(){
     try{
       var meta = await invLeer('_meta');
+      invEstado.leidoTs = Date.now();
+      if(invEstado.meta && (!meta || meta.recibido !== invEstado.meta.recibido)) invEstado.docs = {};
       invEstado.meta = meta || null;
       if(!meta || !Array.isArray(meta.listaTiendas)){ invEstado.tiendas = []; return null; }
       var u = { rol: _meRol(), tienda: (asesorData && (asesorData.tienda || asesorData.sucursal)) || '', tiendasAsignadas: _meTiendas(),
@@ -16150,13 +16194,18 @@ function invCargar(){
       var mia = invClaveTienda(u.tienda);
       var propia = invEstado.tiendas.filter(function(t){ return t.clave === mia; })[0];
       // Sin tienda propia en la lista: la primera por nombre, como aparece en la hoja.
-      invEstado.org = (propia || invFiltrarTiendas(invEstado.tiendas, '')[0] || {}).org || '';
+      // Al revisar de nuevo se queda la tienda que ya tenía elegida.
+      var sigue = invEstado.org && invEstado.tiendas.some(function(t){ return t.org === invEstado.org; });
+      if(!sigue) invEstado.org = (propia || invFiltrarTiendas(invEstado.tiendas, '')[0] || {}).org || '';
       if(invEstado.org) await invDoc(invEstado.org);
       return meta;
     }catch(e){
       console.warn('[inventario]', e && e.message);
-      invEstado.meta = null; invEstado.tiendas = []; invEstado.org = '';
-      return null;
+      invEstado.leidoTs = Date.now();
+      if(invEstado.meta === undefined){ invEstado.meta = null; invEstado.tiendas = []; invEstado.org = ''; }
+      return invEstado.meta;
+    }finally{
+      invEstado.cargando = null;
     }
   })();
   return invEstado.cargando;
@@ -16255,7 +16304,7 @@ async function invElegir(org){
 function invAlAbrirCatalogo(){
   invEstado.todos = false;
   invPintarControles();
-  if(invEstado.meta === undefined || invEstado.de !== _meAttuid()){
+  if(invEstado.meta === undefined || invEstado.de !== _meAttuid() || Date.now() - (invEstado.leidoTs || 0) >= INV_REVISAR_MS){
     invCargar().then(function(){
       var cat = document.getElementById('s-catalog');
       invPintarControles();
