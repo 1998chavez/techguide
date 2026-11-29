@@ -1280,6 +1280,7 @@ function cerrarPlatSheet(e){
 function elegirPlataforma(os){
   const ov=document.getElementById('hv2-platsheet');
   if(ov) ov.classList.remove('open');
+  if(os==='servicio'){ svAbrir(); return; }   // [v1.73.33] cotización de servicio AT&T Lite
   showCatalog(os);
 }
 
@@ -5661,19 +5662,27 @@ async function persistirCotizacion(item, canal){
         asesor: {[kAtt]: inc},
         asesorMeta: {[kAtt]: {nombre: item.nombre||'', tienda: item.tienda||'', region: item.region||''}},
         asesorTienda: {[kTie]: {[kAtt]: inc}},
-        equipo: {[kEq]: inc},
-        equipoMeta: {[kEq]: {nombre: item.equipoNombre||''}},
         plan: {[kPl]: inc},
-        // [v1.8.6] Contadores por tienda → equipo y por tienda → plan
+        // [v1.8.6] Contadores por tienda → plan
         // para que regionales/directores vean tops filtrados a su territorio.
-        equipoTienda: {[kTie]: {[kEq]: inc}},
         planTienda: {[kTie]: {[kPl]: inc}},
         // [v1.9.8] Por hora del día para el heatmap (0-23) — hora LOCAL del cliente
         porHora: {[String(horaLocal)]: inc},
         // [v1.9.9] Por tienda → hora del día, para filtrar el heatmap por territorio
         porTiendaHora: {[kTie]: {[String(horaLocal)]: inc}}
       };
-      
+      if(item.tipoCotizacion === 'SERVICIO'){
+        // [v1.73.33] Cotización de servicio (AT&T Lite): sin equipo. Su propio
+        // contador, global y por tienda; "con equipo" = total − servicio.
+        update.servicio = inc;
+        update.servicioTienda = {[kTie]: inc};
+      } else {
+        update.equipo = {[kEq]: inc};
+        update.equipoMeta = {[kEq]: {nombre: item.equipoNombre||''}};
+        // [v1.8.6] Por tienda → equipo
+        update.equipoTienda = {[kTie]: {[kEq]: inc}};
+      }
+
       // [v1.9.21] Contadores de features (portabilidad, seguro, control, accesorios)
       // Solo se incrementan si el flag estaba activo en la cotización.
       // Global (todas las tiendas) + por tienda (para filtros del dashboard).
@@ -5738,9 +5747,13 @@ async function persistirCotizacion(item, canal){
 // se generaban 2 IDs distintos → 2 cotizaciones contadas. El lock previene esto:
 // dentro de 3 segundos, el mismo combo (device+plan+plazo) registra UNA sola vez.
 const _registrarCotizacionLock = {};
-function _shouldDebounce(canal){
-  if(!cotState || !cotState.device) return false;
-  const key = (cotState.device.id||'') + '|' + (cotState.plan||'') + '|' + (cotState.plazo||'');
+function _shouldDebounce(canal, clave){
+  // [v1.73.33] La cotización de servicio manda su propia clave (no tiene equipo).
+  let key = clave;
+  if(!key){
+    if(!cotState || !cotState.device) return false;
+    key = (cotState.device.id||'') + '|' + (cotState.plan||'') + '|' + (cotState.plazo||'');
+  }
   const now = Date.now();
   const lastByCanal = _registrarCotizacionLock[key];
   if(lastByCanal && lastByCanal[canal] && (now - lastByCanal[canal] < 3000)){
@@ -5757,7 +5770,9 @@ function _shouldDebounce(canal){
   return false;
 }
 
-async function registrarCotizacion(canal){
+// [v1.73.33] opc (opcional) = {payload, clave}: la cotización de servicio manda su
+// registro ya armado. Sin opc todo sigue igual que antes (equipo desde cotState).
+async function registrarCotizacion(canal, opc){
   // [v1.10.3 BUG #5 FIX] Deduplicación por doble-tap (mismo canal en <3s).
   // Nótese: canales distintos (texto Y imagen) del mismo combo SÍ se permiten
   // — son flujos legítimos diferentes, y la lógica de persistirCotizacion ya
@@ -5765,11 +5780,11 @@ async function registrarCotizacion(canal){
   // coincidiera (aunque con el fix #3 los IDs ahora son únicos, lo cual está
   // bien: se registra como 2 cotizaciones del mismo equipo, lo cual refleja la
   // realidad si el asesor envió por ambos canales a 2 clientes distintos).
-  if(_shouldDebounce(canal)){
+  if(_shouldDebounce(canal, opc ? opc.clave : undefined)){
     console.log('[Cotización] doble-tap detectado, ignorando ('+canal+')');
     return false;
   }
-  const payload=buildCotizacionPayload(canal);
+  const payload = opc ? (opc.payload || null) : buildCotizacionPayload(canal);
   if(!payload){
     // [v1.10.3 BUG #4 FIX] Antes: si payload era null (sesión cerrada, cotState
     // limpiado por cierre rápido del modal, etc.) salía silenciosamente y el
@@ -7467,7 +7482,9 @@ async function leerResumenes(dias){
     accesoriosTop: {}, accesoriosMeta: {}, accesoriosTopTienda: {},
     // [v1.10.25] Tipo de operación: pospago vs renovación
     tipoPospago: 0, tipoRenovacion: 0,
-    tipoOpRegion: {}, tipoOpTienda: {}
+    tipoOpRegion: {}, tipoOpTienda: {},
+    // [v1.73.33] Cotizaciones de servicio (AT&T Lite); con equipo = total − servicio
+    servicio: 0, servicioTienda: {}
   };
   // Inicializar matriz vacía
   for(let dow=0; dow<7; dow++){
@@ -7495,7 +7512,8 @@ async function leerResumenes(dias){
     consolidado.conSeguro += (d.conSeguro||0);
     consolidado.conControl += (d.conControl||0);
     consolidado.conAccesorios += (d.conAccesorios||0);
-    
+    consolidado.servicio += (d.servicio||0);   // [v1.73.33]
+
     // [v1.10.25] Sumar contadores por tipo de operación
     if(d.tipoOp){
       consolidado.tipoPospago += (d.tipoOp.POSPAGO||0);
@@ -7548,7 +7566,7 @@ async function leerResumenes(dias){
       });
     });
     // [v1.9.21] Features por tienda (planos: tienda → count)
-    ['portabilidadTienda','seguroTienda','controlTienda','accesoriosTienda'].forEach(function(field){
+    ['portabilidadTienda','seguroTienda','controlTienda','accesoriosTienda','servicioTienda'].forEach(function(field){
       const fdata=d[field]||{};
       Object.keys(fdata).forEach(function(key){
         consolidado[field][key]=(consolidado[field][key]||0)+(fdata[key]||0);
@@ -7744,7 +7762,9 @@ function filtrarYAgregar(c, opts){
     conPortabilidad: 0, conSeguro: 0, conControl: 0, conAccesorios: 0,
     topAccesorios: [], accesoriosMeta: {},
     // [v1.10.25] Tipo de operación según territorio
-    tipoPospago: 0, tipoRenovacion: 0
+    tipoPospago: 0, tipoRenovacion: 0,
+    // [v1.73.33] Cotizaciones de servicio según territorio
+    servicio: 0
   };
   let tiendasSetFeatures = null;
   if(filterTienda){
@@ -7773,6 +7793,7 @@ function filtrarYAgregar(c, opts){
     // [v1.10.25] Tipo de operación global
     featuresStats.tipoPospago = c.tipoPospago || 0;
     featuresStats.tipoRenovacion = c.tipoRenovacion || 0;
+    featuresStats.servicio = c.servicio || 0;   // [v1.73.33]
     // Accesorios top global
     const accAcum = {};
     Object.keys(c.accesoriosTop||{}).forEach(function(sku){
@@ -7788,8 +7809,10 @@ function filtrarYAgregar(c, opts){
     const accTie = c.accesoriosTienda || {};
     const accTopTie = c.accesoriosTopTienda || {};
     const tipoTie = c.tipoOpTienda || {}; // [v1.10.25]
+    const svTie = c.servicioTienda || {}; // [v1.73.33]
     const accAcum = {};
     tiendasSetFeatures.forEach(function(kTie){
+      featuresStats.servicio += (svTie[kTie]||0);
       featuresStats.conPortabilidad += (portTie[kTie]||0);
       featuresStats.conSeguro += (segTie[kTie]||0);
       featuresStats.conControl += (ctrlTie[kTie]||0);
@@ -8318,7 +8341,7 @@ function abrirDashboardConSesionActual(){
 
   if(rol==='director_nacional'){
     // Ve todo el país, selector de región editable
-    title.textContent='Dashboard · Dirección Nacional';
+    title.textContent='Dashboard';   // [v1.73.33] el rol va en el subtítulo
     regionRow.style.display='flex';
     poblarRegionSelect();
     regionSel.value='TODAS';
@@ -8328,7 +8351,7 @@ function abrirDashboardConSesionActual(){
     // lista TODAS (como el DN). Inicia en su region principal si tiene asignadas.
     const _regsDir=(typeof _misRegiones==='function')?_misRegiones():(asesorData.region?[asesorData.region]:[]);
     const _iniDir=_regsDir[0]||asesorData.region||'';
-    title.textContent='Dashboard \u00b7 Director';
+    title.textContent='Dashboard';   // [v1.73.33] el rol va en el subtítulo
     regionRow.style.display='flex';
     poblarRegionSelect();
     regionSel.disabled=false;
@@ -8336,7 +8359,7 @@ function abrirDashboardConSesionActual(){
     else { regionSel.value='TODAS'; dashState.regionFiltro=null; }
   } else if(rol==='regional'){
     // Ve SOLO sus tiendas asignadas — selector de región oculto
-    title.textContent='Dashboard · Regional';
+    title.textContent='Dashboard';   // [v1.73.33] el rol va en el subtítulo
     regionRow.style.display='none';
     regionSel.disabled=true;
     // Filtro especial: lista de tiendas asignadas (no región)
@@ -8344,7 +8367,7 @@ function abrirDashboardConSesionActual(){
   } else if(rol==='gerente'){
     // [v1.9.7] Gerente de tienda — ve SOLO los ejecutivos de SU tienda
     const miTienda = asesorData.tienda || '';
-    title.textContent='Dashboard · Gerente';
+    title.textContent='Dashboard';   // [v1.73.33] el rol va en el subtítulo
     regionRow.style.display='none';
     regionSel.disabled=true;
     // Filtra a su única tienda usando la lista de tiendas asignadas (con 1 sola)
@@ -8587,7 +8610,7 @@ function openAlertsModal(){
       if(a.action === 'tienda' && a.payload){
         onClick = 'onclick="closeAlertsModal();setFiltroTienda(\''+a.payload+'\');"';
       } else if(a.action === 'scrollAsesores'){
-        onClick = 'onclick="closeAlertsModal();setTimeout(function(){var el=document.querySelector(\'.dash-section .dash-section-title\');if(el)el.scrollIntoView({behavior:\'smooth\'});},100);"';
+        onClick = 'onclick="closeAlertsModal();setTimeout(function(){var el=document.getElementById(\'dash-asesores\');if(el)el.scrollIntoView({behavior:\'smooth\'});},100);"';   // [v1.73.33] tarjeta de Top asesores
       }
       html += '<div class="dash-alert dash-alert-'+a.severity+(clickable?' dash-alert-clickable':'')+'" '+onClick+'>';
       html += '<span class="dash-alert-icon">'+a.icon+'</span>';
@@ -8673,6 +8696,9 @@ async function exportarDashboardExcel(){
       [],
       ['INDICADORES'],
       ['Total cotizaciones:', s.total||0],
+      // [v1.73.33] Cotizaciones de servicio (AT&T Lite); el resto lleva equipo
+      ['  Con equipo:', Math.max(0, (s.total||0) - ((s.features&&s.features.servicio)||0))],
+      ['  Servicio:', (s.features&&s.features.servicio)||0],
       ['Asesores activos:', s.asesoresActivos||0],
       ['Tiendas con actividad:', (s.topTiendas||[]).length],
       ['Equipos cotizados (top):', (s.topEquipos||[]).length],
@@ -9113,6 +9139,7 @@ async function reloadDashboard(){
   body.innerHTML='<div class="dash-loading">Cargando datos...</div>';
   const period=document.getElementById('dash-period');
   if(period) dashState.periodo=period.value;
+  dashPintarPeriodos();   // [v1.73.33] chips de período
   const rol=(asesorData.rol||'asesor').toLowerCase();
   invalidarDashCache();
   try{
@@ -9141,10 +9168,8 @@ async function reloadDashboard(){
       data.regionales = calcularActividadRegionales(results[1], c, dirRegion);
       dashState._regionales = data.regionales;   // [v1.72.6] para setFiltroRegional
     }
-    const r=data.rango;
-    sub.textContent=r.dias.length===1
-      ? r.desde
-      : r.desde+' → '+r.hasta+' ('+r.dias.length+' días)';
+    // [v1.73.33] "Regional · 6 tiendas · 23 al 29 nov"
+    sub.textContent=dashSubtitulo(data.rango);
     // [v1.9.11] Cachear data completa para el botón de exportar Excel
     dashState.cached = data;
     // [v1.9.12.1] Actualizar badge de campana de alertas
@@ -9276,720 +9301,370 @@ function tasaCierreColor(tasa){
 // Solo se muestra para regional/director/director_nacional con total > 0.
 // [v1.9.21.1] Si no hay features marcados, mostrar la sección con un mensaje
 // explicativo (no ocultar) para que el usuario sepa que existe.
+// ═══ [v1.73.33] DASHBOARD CON LA PIEL ACTUAL ══════════════════════════════════
+// Mismos datos, filtros y acciones de siempre (setFiltroRegion, setFiltroTienda,
+// setFiltroRegional, showAsesorDetail, ver todas/menos); cambia la vista:
+// tarjetas, listas con rango y barra delgada, actividad por hora en columnas y
+// la tarjeta "Cotizaciones" con Con equipo / Servicio y Pospago / Renovación.
+// <dash-puro>
+var DASH_MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+// '2026-11-23','2026-11-29' → '23 al 29 nov'; mismo día → '29 nov'; cruza mes → '28 oct al 3 nov';
+// cruza año → '28 dic 2026 al 3 ene 2027'.
+function dashRangoTexto(desde, hasta){
+  var a = String(desde || '').split('-'), b = String(hasta || desde || '').split('-');
+  if(a.length < 3 || b.length < 3) return '';
+  var dA = parseInt(a[2], 10), dB = parseInt(b[2], 10), mA = DASH_MESES[parseInt(a[1], 10) - 1], mB = DASH_MESES[parseInt(b[1], 10) - 1];
+  if(desde === hasta || !hasta) return dA + ' ' + mA;
+  if(a[0] !== b[0]) return dA + ' ' + mA + ' ' + a[0] + ' al ' + dB + ' ' + mB + ' ' + b[0];
+  if(a[1] !== b[1]) return dA + ' ' + mA + ' al ' + dB + ' ' + mB;
+  return dA + ' al ' + dB + ' ' + mB;
+}
+function dashPct(x, total){ return total > 0 ? Math.round(x / total * 100) : 0; }
+// Con equipo = total − servicio (los días antes del servicio no traen el contador: todo es con equipo).
+function dashSplitServicio(total, servicio){
+  var t = Math.max(0, total || 0), s = Math.min(t, Math.max(0, servicio || 0));
+  var pS = dashPct(s, t);
+  return { equipo: t - s, servicio: s, pctEquipo: t > 0 ? 100 - pS : 0, pctServicio: pS };
+}
+// Columnas de actividad: del primer al último horario con cotizaciones; la más alta es el pico.
+function dashHoras(porHora){
+  var desde = -1, hasta = -1, max = 0, pico = -1, total = 0;
+  for(var h = 0; h < 24; h++){
+    var v = (porHora && porHora[h]) || 0;
+    total += v;
+    if(v > 0){ if(desde < 0) desde = h; hasta = h; }
+    if(v > max){ max = v; pico = h; }
+  }
+  var cols = [];
+  if(desde >= 0) for(var x = desde; x <= hasta; x++) cols.push({ h: x, v: (porHora[x] || 0), pico: x === pico });
+  return { cols: cols, pico: pico, max: max, total: total };
+}
+// Línea de tendencia (SVG) para las tarjetas de arriba. '' con menos de 2 días.
+function dashSpark(vals){
+  if(!vals || vals.length < 2) return '';
+  var mx = Math.max.apply(null, vals.concat([1])), w = 150, hh = 28;
+  var pts = vals.map(function(v, i){ return (i * w / (vals.length - 1)).toFixed(1) + ',' + (hh - 3 - (v / mx) * (hh - 6)).toFixed(1); }).join(' ');
+  return '<svg viewBox="0 0 ' + w + ' ' + hh + '" preserveAspectRatio="none" aria-hidden="true"><polyline points="' + pts + '" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>';
+}
+// </dash-puro>
+
+const DASH_IC = {
+  port: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 1l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14M7 23l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>',
+  seg: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
+  ctl: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14.08 0M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1"/></svg>',
+  acc: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1v-6h3zM3 19a2 2 0 0 0 2 2h1v-6H3z"/></svg>'
+};
+const DASH_COLOR = { equipo: '#2F6FDB', servicio: '#E8336F', pospago: '#2F6FDB', renovacion: '#137A5A' };
+const DASH_FILAS_CORTAS = 5;   // filas visibles antes de "Ver las N"
+
+function _dashN(n){ return (n || 0).toLocaleString('es-MX'); }
+function _dashColorPlan(nombre){
+  if(/^AT&T Lite/.test(nombre)) return DASH_COLOR.servicio;
+  if(nombre === 'Black') return 'var(--hv2-ink)';
+  const v = (typeof PLAN_VIS !== 'undefined' && PLAN_VIS[nombre]) || null;
+  if(v) return v.g1;
+  return (typeof FLYER_PLAN_ACCENTS !== 'undefined' && FLYER_PLAN_ACCENTS[nombre]) || 'var(--hv2-accent)';
+}
+// Una fila de lista: rango, nombre (y debajo un dato), cifra con % y barra delgada.
+function _dashFila(o){
+  const cls = 'db-fila' + (o.foto ? ' con-foto' : '') + (o.inactiva ? ' inactiva' : '') + (o.onclick ? ' clic' : '');
+  let h = o.onclick ? '<button type="button" class="' + cls + '" onclick="' + o.onclick + '">' : '<div class="' + cls + '">';
+  h += '<span class="r">' + (o.rank || '') + '</span>';
+  if(o.foto) h += '<span class="f">' + o.foto + '</span>';
+  h += '<span class="n"><b' + (o.color ? ' style="color:' + o.color + '"' : '') + '>' + escapeHtml(o.nombre) + '</b>' + (o.sub ? '<small>' + escapeHtml(o.sub) + '</small>' : '') + '</span>';
+  if(o.inactiva) h += '<span class="v"><em class="db-sin">Sin actividad</em></span>';
+  else h += '<span class="v">' + _dashN(o.valor) + (o.pct !== undefined ? '<small>' + o.pct + '%</small>' : '') + '</span>';
+  if(!o.inactiva) h += '<span class="bar"><i style="width:' + Math.max(2, o.barPct || 0) + '%' + (o.barColor ? ';background:' + o.barColor : '') + '"></i></span>';
+  h += o.onclick ? '</button>' : '</div>';
+  return h;
+}
+function _dashCab(titulo, extra){ return '<div class="db-cab"><h2>' + titulo + '</h2>' + (extra !== undefined && extra !== '' ? '<small>' + extra + '</small>' : '') + '</div>'; }
+function _dashSplit(a, b){
+  // a y b: {nombre, valor, pct, color}
+  return '<div class="db-split"><div class="db-split-bar" aria-hidden="true"><i style="width:' + a.pct + '%;background:' + a.color + '"></i><i style="width:' + b.pct + '%;background:' + b.color + '"></i></div>'
+    + '<div class="db-split-fila"><span><i class="d" style="background:' + a.color + '"></i>' + a.nombre + ' <b>' + _dashN(a.valor) + '</b> · ' + a.pct + '%</span>'
+    + '<span><i class="d" style="background:' + b.color + '"></i>' + b.nombre + ' <b>' + _dashN(b.valor) + '</b> · ' + b.pct + '%</span></div></div>';
+}
+
+// Chips de período (el <select id="dash-period"> sigue siendo la fuente; va oculto).
+function dashPintarPeriodos(){
+  const sel = document.getElementById('dash-period');
+  const cont = document.getElementById('dash-per');
+  if(!sel || !cont) return;
+  cont.innerHTML = Array.from(sel.options).map(function(o){
+    const on = o.value === sel.value;
+    return '<button type="button" class="db-chip' + (on ? ' on' : '') + '" aria-pressed="' + on + '" onclick="dashSetPeriodo(\'' + o.value + '\')">' + o.textContent + '</button>';
+  }).join('');
+}
+function dashSetPeriodo(v){
+  const sel = document.getElementById('dash-period');
+  if(!sel || sel.value === v) return;
+  sel.value = v;
+  dashPintarPeriodos();
+  reloadDashboard();
+}
+// Subtítulo: rol · alcance · fechas (región y tienda ya van en sus chips y selector).
+function dashSubtitulo(rango){
+  const rol = (asesorData && asesorData.rol ? asesorData.rol : 'asesor').toLowerCase();
+  const fechas = rango ? dashRangoTexto(rango.desde, rango.hasta) : '';
+  const partes = [];
+  if(rol === 'regional') partes.push('Regional');
+  else if(rol === 'gerente') partes.push('Gerente');
+  else if(rol === 'director') partes.push('Director');
+  else if(rol === 'director_nacional') partes.push('Dirección Nacional');
+  if((rol === 'regional') && !dashState.regionalFiltro && dashState.tiendasAsignadasFiltro){
+    const n = dashState.tiendasAsignadasFiltro.length;
+    partes.push(n + ' tienda' + (n === 1 ? '' : 's'));
+  } else if(rol !== 'regional' && rol !== 'director' && rol !== 'director_nacional' && (asesorData.tienda || asesorData.sucursal)){
+    const t = asesorData.tienda || asesorData.sucursal;
+    partes.push(typeof invNombreTienda === 'function' ? invNombreTienda(t) : t);
+  }
+  if(fechas) partes.push(fechas);
+  return partes.join(' · ');
+}
+
 function renderFeaturesSeccion(stats){
   if(!stats || !stats.features) return '';
   const rol = (asesorData.rol||'asesor').toLowerCase();
   if(rol !== 'regional' && rol !== 'director' && rol !== 'director_nacional') return '';
-  
   const total = stats.total || 0;
-  if(total === 0) return ''; // sin cotizaciones del período, no mostrar
-  
+  if(total === 0) return '';
   const f = stats.features;
-  const port = f.conPortabilidad || 0;
-  const seg = f.conSeguro || 0;
-  const ctrl = f.conControl || 0;
-  const acc = f.conAccesorios || 0;
-  const sinDatos = (port === 0 && seg === 0 && ctrl === 0 && acc === 0);
-  
-  const pct = function(x){ return total > 0 ? Math.round((x/total)*100) : 0; };
-  
-  let html = '<div class="dash-section dash-features-section">';
-  html += '<div class="dash-section-title">';
-  html += '<span style="display:flex;align-items:center;gap:6px">Servicios adicionales</span>';
-  html += '<span class="dash-section-count">'+total.toLocaleString('es-MX')+' cotiz</span>';
-  html += '</div>';
-  
-  // [v1.9.21.1] Mensaje si todavía no hay datos
-  if(sinDatos){
-    html += '<div class="dash-features-empty">';
-    html += '<div class="dash-features-empty-title">Aún no hay datos en este período</div>';
-    html += '<div class="dash-features-empty-sub">Las métricas de portabilidad, seguro, control y accesorios se acumulan a partir de v1.9.21. Los datos históricos se rellenarán con el script.</div>';
-    html += '</div>';
-    html += '</div>';
-    return html;
+  let h = '';
+  // Cotizaciones: con equipo / servicio y pospago / renovación
+  const sp = dashSplitServicio(total, f.servicio);
+  h += '<section class="db-card">' + _dashCab('Cotizaciones');   // el total ya está arriba
+  h += _dashSplit({ nombre: 'Con equipo', valor: sp.equipo, pct: sp.pctEquipo, color: DASH_COLOR.equipo },
+                  { nombre: 'Servicio', valor: sp.servicio, pct: sp.pctServicio, color: DASH_COLOR.servicio });
+  const pos = f.tipoPospago || 0, ren = f.tipoRenovacion || 0, tt = pos + ren;
+  if(tt > 0){
+    const pPos = Math.round(pos / tt * 100);
+    h += '<div class="db-sep"></div>';
+    h += _dashSplit({ nombre: 'Pospago', valor: pos, pct: pPos, color: DASH_COLOR.pospago },
+                    { nombre: 'Renovación', valor: ren, pct: 100 - pPos, color: DASH_COLOR.renovacion });
   }
-  
-  // Grid 2x2 de features
-  html += '<div class="dash-features-grid">';
-  
-  // Portabilidad
-  html += '<div class="dash-feature-card dash-feature-port">';
-  html += '<div class="dash-feature-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg></div>';
-  html += '<div class="dash-feature-body">';
-  html += '<div class="dash-feature-label">Portabilidad</div>';
-  html += '<div class="dash-feature-value">'+port.toLocaleString('es-MX')+'</div>';
-  html += '<div class="dash-feature-pct">'+pct(port)+'% del total</div>';
-  html += '<div class="dash-feature-bar"><div class="dash-feature-bar-fill" style="width:'+Math.max(2, pct(port))+'%"></div></div>';
-  html += '</div>';
-  html += '</div>';
-  
-  // Seguro
-  html += '<div class="dash-feature-card dash-feature-seguro">';
-  html += '<div class="dash-feature-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>';
-  html += '<div class="dash-feature-body">';
-  html += '<div class="dash-feature-label">Seguro</div>';
-  html += '<div class="dash-feature-value">'+seg.toLocaleString('es-MX')+'</div>';
-  html += '<div class="dash-feature-pct">'+pct(seg)+'% del total</div>';
-  html += '<div class="dash-feature-bar"><div class="dash-feature-bar-fill" style="width:'+Math.max(2, pct(seg))+'%"></div></div>';
-  html += '</div>';
-  html += '</div>';
-  
-  // Control
-  html += '<div class="dash-feature-card dash-feature-control">';
-  html += '<div class="dash-feature-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 12.55a11 11 0 0 1 14.08 0M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="19.5" r="1" fill="currentColor" stroke="none"/></svg></div>';
-  html += '<div class="dash-feature-body">';
-  html += '<div class="dash-feature-label">Control</div>';
-  html += '<div class="dash-feature-value">'+ctrl.toLocaleString('es-MX')+'</div>';
-  html += '<div class="dash-feature-pct">'+pct(ctrl)+'% del total</div>';
-  html += '<div class="dash-feature-bar"><div class="dash-feature-bar-fill" style="width:'+Math.max(2, pct(ctrl))+'%"></div></div>';
-  html += '</div>';
-  html += '</div>';
-  
-  // Accesorios
-  html += '<div class="dash-feature-card dash-feature-acc">';
-  html += '<div class="dash-feature-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg></div>';
-  html += '<div class="dash-feature-body">';
-  html += '<div class="dash-feature-label">Accesorios</div>';
-  html += '<div class="dash-feature-value">'+acc.toLocaleString('es-MX')+'</div>';
-  html += '<div class="dash-feature-pct">'+pct(acc)+'% del total</div>';
-  html += '<div class="dash-feature-bar"><div class="dash-feature-bar-fill" style="width:'+Math.max(2, pct(acc))+'%"></div></div>';
-  html += '</div>';
-  html += '</div>';
-  
-  html += '</div>'; // .dash-features-grid
-  
-  // [v1.10.25] Desglose POSPAGO vs RENOVACIÓN
-  const pospago = f.tipoPospago || 0;
-  const renov = f.tipoRenovacion || 0;
-  const totalTipo = pospago + renov;
-  if(totalTipo > 0){
-    const pctPos = Math.round((pospago/totalTipo)*100);
-    const pctRen = 100 - pctPos;
-    html += '<div class="dash-tipo-section">';
-    html += '<div class="dash-tipo-title">📋 Tipo de operación</div>';
-    // Barra comparativa
-    html += '<div class="dash-tipo-bar">';
-    html += '<div class="dash-tipo-bar-pos" style="width:'+pctPos+'%"></div>';
-    html += '<div class="dash-tipo-bar-ren" style="width:'+pctRen+'%"></div>';
-    html += '</div>';
-    // Dos tarjetas
-    html += '<div class="dash-tipo-cards">';
-    html += '<div class="dash-tipo-card">';
-    html += '<div class="dash-tipo-card-head"><span class="dash-tipo-dot dash-tipo-dot-pos"></span>📲 Pospago</div>';
-    html += '<div class="dash-tipo-card-val">'+pospago.toLocaleString('es-MX')+'</div>';
-    html += '<div class="dash-tipo-card-pct">'+pctPos+'% · líneas nuevas</div>';
-    html += '</div>';
-    html += '<div class="dash-tipo-card">';
-    html += '<div class="dash-tipo-card-head"><span class="dash-tipo-dot dash-tipo-dot-ren"></span>🔄 Renovación</div>';
-    html += '<div class="dash-tipo-card-val">'+renov.toLocaleString('es-MX')+'</div>';
-    html += '<div class="dash-tipo-card-pct">'+pctRen+'% · clientes existentes</div>';
-    html += '</div>';
-    html += '</div>';
-    html += '</div>';
-  }
-  
-  // [v1.9.21.1] Top 5 accesorios — siempre visible para indicar que la sección existe.
-  // Si no hay datos todavía, mostrar mensaje explicativo en vez de ocultar.
+  h += '</section>';
+  // Servicios adicionales
+  const tile = function(ic, nombre, v){
+    const p = dashPct(v, total);
+    return '<div class="db-tile"><span>' + ic + nombre + '</span><b>' + _dashN(v) + '</b><em>' + p + '% del total</em><div class="bar"><i style="width:' + Math.max(2, p) + '%"></i></div></div>';
+  };
+  h += '<section class="db-card">' + _dashCab('Servicios adicionales') + '<div class="db-tiles">'
+    + tile(DASH_IC.port, 'Portabilidad', f.conPortabilidad || 0) + tile(DASH_IC.seg, 'Seguro', f.conSeguro || 0)
+    + tile(DASH_IC.ctl, 'Control', f.conControl || 0) + tile(DASH_IC.acc, 'Accesorios', f.conAccesorios || 0) + '</div></section>';
+  // Top accesorios (solo si hay)
   const topAcc = f.topAccesorios || [];
-  html += '<div class="dash-features-acc-top">';
-  html += '<div class="dash-features-acc-top-title">Top accesorios más cotizados</div>';
-  if(topAcc.length > 0){
-    const maxAcc = topAcc[0] ? topAcc[0][1] : 1;
-    topAcc.forEach(function(entry, idx){
-      const sku = entry[0];
-      const count = entry[1];
-      const meta = (f.accesoriosMeta||{})[sku] || {};
-      const nombre = meta.nombre || sku.replace(/_/g,' ');
-      const bar = maxAcc > 0 ? Math.round((count/maxAcc)*100) : 0;
-      const pctTotal = total > 0 ? Math.round((count/total)*100) : 0;
-      html += '<div class="dash-acc-row">';
-      html += '<span class="dash-acc-rank">#'+(idx+1)+'</span>';
-      html += '<div class="dash-acc-name-wrap">';
-      html += '<div class="dash-acc-name">'+escapeHtml(nombre)+'</div>';
-      html += '<div class="dash-acc-bar-track"><div class="dash-acc-bar-fill" style="width:'+Math.max(2,bar)+'%"></div></div>';
-      html += '</div>';
-      html += '<div class="dash-acc-stats">';
-      html += '<div class="dash-acc-count">'+count.toLocaleString('es-MX')+'</div>';
-      html += '<div class="dash-acc-pct">'+pctTotal+'%</div>';
-      html += '</div>';
-      html += '</div>';
+  if(topAcc.length){
+    const mx = topAcc[0][1] || 1;
+    h += '<section class="db-card">' + _dashCab('Top accesorios') + '<div class="db-lista">';
+    topAcc.forEach(function(e, i){
+      const meta = (f.accesoriosMeta || {})[e[0]] || {};
+      h += _dashFila({ rank: i + 1, nombre: meta.nombre || e[0].replace(/_/g, ' '), valor: e[1], pct: dashPct(e[1], total), barPct: Math.round(e[1] / mx * 100) });
     });
-  } else {
-    // [v1.9.21.1] Placeholder cuando aún no hay accesorios cotizados
-    html += '<div class="dash-acc-empty">';
-    html += '<div class="dash-acc-empty-icon">🎁</div>';
-    html += '<div class="dash-acc-empty-title">Aún sin accesorios cotizados</div>';
-    html += '<div class="dash-acc-empty-sub">Aquí aparecerá el ranking cuando los asesores agreguen accesorios a sus cotizaciones.</div>';
-    html += '</div>';
+    h += '</div></section>';
   }
-  html += '</div>'; // .dash-features-acc-top
-  
-  html += '</div>'; // .dash-section
-  return html;
+  return h;
 }
 
 function renderDashboardManager(data){
   renderChips();
-  const s=data.stats;
-  const body=document.getElementById('dash-body');
-  if(s.total===0){
-    body.innerHTML='<div class="dash-empty">No hay cotizaciones registradas en este período' +
-      (dashState.regionFiltro||dashState.tiendaFiltro?' con los filtros aplicados':'')+'.</div>';
+  const s = data.stats;
+  const body = document.getElementById('dash-body');
+  if(s.total === 0){
+    body.innerHTML = '<div class="db-vacio">No hay cotizaciones en este período' + (dashState.regionFiltro || dashState.tiendaFiltro ? ' con los filtros aplicados' : '') + '.</div>';
     return;
   }
+  const rolActual = (asesorData.rol || 'asesor').toLowerCase();
+  const dias = Object.keys(data.porDia || {}).sort();
+  let h = '<div class="db-kpis">';
+  h += '<div class="db-kpi"><span>Cotizaciones</span><b>' + _dashN(s.total) + '</b>' + dashSpark(dias.map(function(d){ return (data.porDia[d] || {}).total || 0; })) + '</div>';
+  h += '<div class="db-kpi"><span>Asesores activos</span><b>' + _dashN(s.asesoresActivos) + '</b>' + dashSpark(dias.map(function(d){ return (data.porDia[d] || {}).asesoresActivos || 0; })) + '</div>';
+  h += '</div>';
+  // [v1.9.18] CRM (en pausa: hasCRMAccess es false mientras CRM_STANDBY)
+  if(typeof hasCRMAccess !== 'function' || hasCRMAccess()) h += renderCRMSeccion(data.crmStats);
+  h += renderFeaturesSeccion(s);
 
-  // [v1.9.1] Helper: barra horizontal CSS para mostrar proporción
-  const barHTML = function(pct){
-    return '<div class="dash-row-bar" style="width:'+Math.max(2,pct)+'%"></div>';
-  };
-
-  let html='';
-  // ─── KPIs (con sparklines abajo) ─────────────────────────────────────
-  html+='<div class="dash-stats-grid">';
-  html+='<div class="dash-stat-card">';
-  html+='<div class="dash-stat-label">Cotizaciones</div>';
-  html+='<div class="dash-stat-value">'+s.total.toLocaleString('es-MX')+'</div>';
-  html+='<div class="dash-sparkline"><canvas id="spark-cotiz"></canvas></div>';
-  html+='</div>';
-  html+='<div class="dash-stat-card">';
-  html+='<div class="dash-stat-label">Asesores activos</div>';
-  html+='<div class="dash-stat-value">'+s.asesoresActivos.toLocaleString('es-MX')+'</div>';
-  html+='<div class="dash-sparkline"><canvas id="spark-asesores"></canvas></div>';
-  html+='</div>';
-  html+='</div>';
-  
-  // [v1.9.18] ─── CRM: Prospectos por tipo (regional/director) ──────────
-  // [v1.9.26] Feature flag: solo renderizar si el usuario tiene acceso al CRM
-  if(typeof hasCRMAccess !== 'function' || hasCRMAccess()){
-    html += renderCRMSeccion(data.crmStats);
-  }
-  
-  // [v1.9.21] ─── Sección de features: portabilidad, seguro, control, accesorios ──
-  html += renderFeaturesSeccion(s);
-
-  // ─── Top regiones ───────────────────────────────────────────────────
-  const rolActual=(asesorData.rol||'asesor').toLowerCase();
-  if(!dashState.regionFiltro && rolActual!=='regional' && s.topRegiones.length){
-    const maxRegion = s.topRegiones[0][1];
-    html+='<div class="dash-section">';
-    html+='<div class="dash-section-title">Top regiones <span class="dash-section-count">'+s.topRegiones.length+'</span></div>';
-    s.topRegiones.forEach(function(e){
-      const pct=Math.round(e[1]/s.total*100);
-      const barPct=Math.round(e[1]/maxRegion*100);
-      const display=e[0].replace(/_/g,' ');
-      html+='<div class="dash-row" onclick="setFiltroRegion(\''+e[0].replace(/_/g,' ').replace(/\'/g,"\\'")+'\')">';
-      html+=barHTML(barPct);
-      html+='<span class="dash-row-name">'+escapeHtml(display)+'</span>';
-      html+='<span class="dash-row-pct">'+pct+'%</span>';
-      html+='<span class="dash-row-count">'+e[1].toLocaleString('es-MX')+'</span>';
-      html+='<span class="dash-row-chev">›</span>';
-      html+='</div>';
+  // Top regiones
+  if(!dashState.regionFiltro && rolActual !== 'regional' && s.topRegiones.length){
+    const mx = s.topRegiones[0][1] || 1;
+    h += '<section class="db-card">' + _dashCab('Top regiones', s.topRegiones.length) + '<div class="db-lista">';
+    s.topRegiones.forEach(function(e, i){
+      const nombre = e[0].replace(/_/g, ' ');
+      h += _dashFila({ rank: i + 1, nombre: nombre, valor: e[1], pct: dashPct(e[1], s.total), barPct: Math.round(e[1] / mx * 100),
+        onclick: 'setFiltroRegion(\'' + nombre.replace(/'/g, "\\'") + '\')' });
     });
-    html+='</div>';
+    h += '</div></section>';
   }
 
-  // ─── Top tiendas ────────────────────────────────────────────────────
-  // [v1.9.10] Muestra hasta 10 por default; si hay más, botón "Ver todas (N)"
-  // [v1.9.14.1] Tiendas con 0 cotizaciones se muestran al final con badge SIN ACTIVIDAD
+  // Top tiendas (las sin actividad al final)
   if(s.topTiendas.length){
-    const maxTienda = s.topTiendas[0] ? s.topTiendas[0][1] : 1;
-    const INITIAL_LIMIT = 10;
-    const expanded = !!dashState.topTiendasExpanded;
-    const tiendasAMostrar = expanded ? s.topTiendas : s.topTiendas.slice(0, INITIAL_LIMIT);
-    const hayMas = s.topTiendas.length > INITIAL_LIMIT;
-    const inactivasCount = s.topTiendas.filter(function(e){return e[1]===0;}).length;
-    
-    html+='<div class="dash-section">';
-    let countBadge = s.topTiendas.length;
-    if(inactivasCount > 0){
-      countBadge = (s.topTiendas.length - inactivasCount) + ' activas · ' + inactivasCount + ' sin actividad';
-    }
-    html+='<div class="dash-section-title">Top tiendas <span class="dash-section-count">'+countBadge+'</span></div>';
-    tiendasAMostrar.forEach(function(e){
-      const isInactive = e[1] === 0;
-      const pct = (s.total > 0 && !isInactive) ? Math.round(e[1]/s.total*100) : 0;
-      const barPct = (maxTienda > 0 && !isInactive) ? Math.round(e[1]/maxTienda*100) : 0;
-      const display=e[0].replace(/_/g,' ');
-      const isFiltered=dashState.tiendaFiltro && dashState.tiendaFiltro.replace(/_/g,' ')===display;
-      const rowClass = 'dash-row' + (isFiltered?' no-click':'') + (isInactive?' dash-row-inactive':'');
-      html+='<div class="'+rowClass+'" '+
-            (isFiltered?'':'onclick="setFiltroTienda(\''+e[0]+'\')"')+'>';
-      if(!isInactive) html+=barHTML(barPct);
-      html+='<span class="dash-row-name">'+escapeHtml(display)+'</span>';
-      if(isInactive){
-        html+='<span class="dash-row-badge-inactive">SIN ACTIVIDAD</span>';
-      } else {
-        html+='<span class="dash-row-pct">'+pct+'%</span>';
-        html+='<span class="dash-row-count">'+e[1].toLocaleString('es-MX')+'</span>';
-      }
-      if(!isFiltered) html+='<span class="dash-row-chev">›</span>';
-      html+='</div>';
+    const mx = s.topTiendas[0] ? (s.topTiendas[0][1] || 1) : 1;
+    const expandida = !!dashState.topTiendasExpanded;
+    const lista = expandida ? s.topTiendas : s.topTiendas.slice(0, DASH_FILAS_CORTAS);
+    const inactivas = s.topTiendas.filter(function(e){ return e[1] === 0; }).length;
+    const cuenta = inactivas ? (s.topTiendas.length - inactivas) + ' activas · ' + inactivas + ' sin actividad' : s.topTiendas.length;
+    h += '<section class="db-card">' + _dashCab('Top tiendas', cuenta) + '<div class="db-lista">';
+    lista.forEach(function(e, i){
+      const nombre = e[0].replace(/_/g, ' ');
+      const filtrada = dashState.tiendaFiltro && dashState.tiendaFiltro.replace(/_/g, ' ') === nombre;
+      const corto = typeof invNombreTienda === 'function' ? invNombreTienda(nombre) : nombre;
+      h += _dashFila({ rank: e[1] === 0 ? '' : i + 1, nombre: corto, valor: e[1], pct: dashPct(e[1], s.total), barPct: Math.round(e[1] / mx * 100),
+        inactiva: e[1] === 0, onclick: filtrada ? '' : 'setFiltroTienda(\'' + e[0] + '\')' });
     });
-    if(hayMas){
-      if(expanded){
-        html+='<div class="dash-expand-btn" onclick="toggleTopTiendas()">▲ Mostrar menos</div>';
-      } else {
-        html+='<div class="dash-expand-btn" onclick="toggleTopTiendas()">▼ Ver todas ('+s.topTiendas.length+')</div>';
-      }
+    h += '</div>';
+    if(s.topTiendas.length > DASH_FILAS_CORTAS){
+      h += '<button type="button" class="db-mas" onclick="toggleTopTiendas()">' + (expandida ? 'Ver menos' : 'Ver las ' + s.topTiendas.length) + '</button>';
     }
-    html+='</div>';
+    h += '</section>';
   }
 
-  // [v1.9.5] ─── Top regionales (solo para directores) ─────────────────
-  // [v1.72.6] Cada fila abre el detalle de ese regional. Mientras se ve uno, la
-  // lista se oculta: el aviso de arriba dice cual es y su ✕ regresa a todos.
+  // [v1.9.5] Top regionales (directores). [v1.72.6] Cada fila abre su detalle.
   if(data.regionales && data.regionales.length && !dashState.regionalFiltro){
     const regs = data.regionales;
-    const activos = regs.filter(function(r){return r.activo;});
-    const inactivos = regs.filter(function(r){return !r.activo;});
-    const maxRegional = activos.length ? activos[0].cotizaciones : 1;
-    
-    html+='<div class="dash-section">';
-    html+='<div class="dash-section-title">Top regionales <span class="dash-section-count">'+regs.length+'</span></div>';
-    
-    // Activos
-    activos.forEach(function(r){
-      const pct = Math.round(r.cotizaciones / maxRegional * 100);
-      html+='<div class="dash-row" onclick="setFiltroRegional(\''+escapeHtml(r.attuid)+'\')">';
-      html+=barHTML(pct);
-      html+='<span class="dash-row-name"><b>'+escapeHtml(r.nombre)+'</b>';
-      html+='<span>'+escapeHtml(r.region||'—')+' · '+r.tiendasCount+' tiendas</span>';
-      html+='</span>';
-      html+='<span class="dash-row-count">'+r.cotizaciones.toLocaleString('es-MX')+'</span>';
-      html+='</div>';
+    const activos = regs.filter(function(r){ return r.activo; });
+    const mx = activos.length ? (activos[0].cotizaciones || 1) : 1;
+    h += '<section class="db-card">' + _dashCab('Top regionales', regs.length) + '<div class="db-lista">';
+    regs.forEach(function(r, i){
+      h += _dashFila({ rank: r.activo ? i + 1 : '', nombre: r.nombre, sub: (r.region || '—') + ' · ' + r.tiendasCount + ' tiendas', valor: r.cotizaciones,
+        barPct: Math.round(r.cotizaciones / mx * 100), inactiva: !r.activo, onclick: 'setFiltroRegional(\'' + escapeHtml(r.attuid) + '\')' });
     });
-    
-    // Inactivos al final con badge
-    inactivos.forEach(function(r){
-      html+='<div class="dash-row dash-row-inactive" onclick="setFiltroRegional(\''+escapeHtml(r.attuid)+'\')">';
-      html+='<span class="dash-row-name"><b>'+escapeHtml(r.nombre)+'</b>';
-      html+='<span>'+escapeHtml(r.region||'—')+' · '+r.tiendasCount+' tiendas</span>';
-      html+='</span>';
-      html+='<span class="dash-row-badge-inactive">SIN ACTIVIDAD</span>';
-      html+='</div>';
-    });
-    
-    html+='</div>';
+    h += '</div></section>';
   }
 
-  // ─── Top asesores ───────────────────────────────────────────────────
-  // [v1.9.10] Muestra hasta 10 por default; si hay más, botón "Ver todos (N)"
-  // [v1.9.24] Para regional/director: añadir asesores del territorio que NO
-  // cotizaron en el período (con badge SIN ACTIVIDAD)
-  let topAsesoresFinal = s.topAsesores.slice();
-  let asesoresInactivosCount = 0;
+  // Top asesores (+ los del territorio sin cotizaciones)
+  let asesores = s.topAsesores.slice();
+  let inactivosAs = 0;
   if(data.asesoresTerritorio && Array.isArray(data.asesoresTerritorio)){
-    const cotizadoresSet = new Set(s.topAsesores.map(function(e){return e[0];}));
-    const inactivos = [];
+    const ya = new Set(s.topAsesores.map(function(e){ return e[0]; }));
     data.asesoresTerritorio.forEach(function(emp){
-      if(!cotizadoresSet.has(emp.attuid)){
-        inactivos.push([emp.attuid, 0]);
-        // Asegurar que asesorMeta tenga el nombre para que se renderice bien
-        if(!s.asesorMeta[emp.attuid]){
-          s.asesorMeta[emp.attuid] = {
-            nombre: emp.nombre,
-            tienda: emp.tienda,
-            region: emp.region
-          };
-        }
-      }
+      if(ya.has(emp.attuid)) return;
+      asesores.push([emp.attuid, 0]);
+      inactivosAs++;
+      if(!s.asesorMeta[emp.attuid]) s.asesorMeta[emp.attuid] = { nombre: emp.nombre, tienda: emp.tienda, region: emp.region };
     });
-    asesoresInactivosCount = inactivos.length;
-    topAsesoresFinal = topAsesoresFinal.concat(inactivos);
   }
-  
-  if(topAsesoresFinal.length){
-    const maxAsesor = s.topAsesores.length > 0 ? s.topAsesores[0][1] : 1;
-    const INITIAL_LIMIT_AS = 10;
-    const expandedAs = !!dashState.topAsesoresExpanded;
-    const asesoresAMostrar = expandedAs ? topAsesoresFinal : topAsesoresFinal.slice(0, INITIAL_LIMIT_AS);
-    const hayMasAs = topAsesoresFinal.length > INITIAL_LIMIT_AS;
-    
-    html+='<div class="dash-section">';
-    let countBadgeAs = topAsesoresFinal.length;
-    if(asesoresInactivosCount > 0){
-      const activosCount = topAsesoresFinal.length - asesoresInactivosCount;
-      countBadgeAs = activosCount + ' activos · ' + asesoresInactivosCount + ' sin actividad';
-    }
-    html+='<div class="dash-section-title">Top asesores <span class="dash-section-count">'+countBadgeAs+'</span></div>';
-    asesoresAMostrar.forEach(function(e){
-      const meta=s.asesorMeta[e[0]]||{};
-      const nombre=meta.nombre||e[0];
-      const tienda=meta.tienda||'';
-      const isInactive = (e[1] === 0);
-      const barPct = isInactive ? 0 : Math.round(e[1]/maxAsesor*100);
-      const rowClass = 'dash-row' + (isInactive ? ' dash-row-inactive no-click' : '');
-      if(isInactive){
-        html+='<div class="'+rowClass+'">';
-        html+='<span class="dash-row-name"><b>'+escapeHtml(nombre)+'</b>'+(tienda?'<span>'+escapeHtml(tienda)+'</span>':'')+'</span>';
-        html+='<span class="dash-row-badge-inactive">SIN ACTIVIDAD</span>';
-        html+='</div>';
-      } else {
-        html+='<div class="dash-row" onclick="showAsesorDetail(\''+e[0]+'\','+e[1]+')">';
-        html+=barHTML(barPct);
-        html+='<span class="dash-row-name"><b>'+escapeHtml(nombre)+'</b>'+(tienda?'<span>'+escapeHtml(tienda)+'</span>':'')+'</span>';
-        html+='<span class="dash-row-count">'+e[1].toLocaleString('es-MX')+'</span>';
-        html+='<span class="dash-row-chev">›</span>';
-        html+='</div>';
-      }
+  if(asesores.length){
+    const mx = s.topAsesores.length ? (s.topAsesores[0][1] || 1) : 1;
+    const expandido = !!dashState.topAsesoresExpanded;
+    const lista = expandido ? asesores : asesores.slice(0, DASH_FILAS_CORTAS);
+    const cuenta = inactivosAs ? (asesores.length - inactivosAs) + ' activos · ' + inactivosAs + ' sin actividad' : asesores.length;
+    h += '<section class="db-card" id="dash-asesores">' + _dashCab('Top asesores', cuenta) + '<div class="db-lista">';
+    lista.forEach(function(e, i){
+      const meta = s.asesorMeta[e[0]] || {};
+      const tienda = meta.tienda ? (typeof invNombreTienda === 'function' ? invNombreTienda(meta.tienda) : meta.tienda) : '';
+      h += _dashFila({ rank: e[1] === 0 ? '' : i + 1, nombre: meta.nombre || e[0], sub: tienda, valor: e[1], pct: dashPct(e[1], s.total),
+        barPct: Math.round(e[1] / mx * 100), inactiva: e[1] === 0, onclick: e[1] === 0 ? '' : 'showAsesorDetail(\'' + e[0] + '\',' + e[1] + ')' });
     });
-    if(hayMasAs){
-      if(expandedAs){
-        html+='<div class="dash-expand-btn" onclick="toggleTopAsesores()">▲ Mostrar menos</div>';
-      } else {
-        html+='<div class="dash-expand-btn" onclick="toggleTopAsesores()">▼ Ver todos ('+topAsesoresFinal.length+')</div>';
-      }
+    h += '</div>';
+    if(asesores.length > DASH_FILAS_CORTAS){
+      h += '<button type="button" class="db-mas" onclick="toggleTopAsesores()">' + (expandido ? 'Ver menos' : 'Ver los ' + asesores.length) + '</button>';
     }
-    html+='</div>';
+    h += '</section>';
   }
 
-  // ─── Top equipos + Top planes con donut chart ──────────────────────
-  html+='<div class="dash-two-col">';
-  // Top equipos
-  html+='<div class="dash-section"><div class="dash-section-title">Top equipos</div>';
+  // Top equipos y top planes (en escritorio, lado a lado)
+  h += '<div class="db-dos">';
+  h += '<section class="db-card">' + _dashCab('Top equipos');
   if(s.topEquipos.length){
-    const maxEq = s.topEquipos[0][1];
-    s.topEquipos.forEach(function(e){
-      const meta=s.equipoMeta[e[0]]||{};
-      const nombre=meta.nombre||e[0];
-      const pct=Math.round(e[1]/s.total*100);
-      const barPct=Math.round(e[1]/maxEq*100);
-      html+='<div class="dash-row no-click">';
-      html+=barHTML(barPct);
-      html+='<span class="dash-row-name" style="font-size:12px">'+escapeHtml(nombre)+'</span>';
-      html+='<span class="dash-row-pct">'+pct+'%</span>';
-      html+='<span class="dash-row-count">'+e[1].toLocaleString('es-MX')+'</span>';
-      html+='</div>';
+    const mx = s.topEquipos[0][1] || 1;
+    const cat = (typeof CAT !== 'undefined') ? CAT.ios.concat(CAT.android) : [];
+    h += '<div class="db-lista">';
+    s.topEquipos.forEach(function(e, i){
+      const d = cat.find(function(x){ return x.id === e[0]; });
+      const meta = s.equipoMeta[e[0]] || {};
+      h += _dashFila({ rank: i + 1, nombre: d ? d.name : (meta.nombre || e[0]), sub: d ? d.storage : '', valor: e[1], pct: dashPct(e[1], s.total),
+        barPct: Math.round(e[1] / mx * 100), foto: (d && typeof imgI === 'function') ? imgI(d.id, '') : '' });
     });
-  } else html+='<div style="font-size:12px;color:var(--label3)">Sin datos</div>';
-  html+='</div>';
-  
-  // Top planes con donut
-  html+='<div class="dash-section"><div class="dash-section-title">Top planes</div>';
+    h += '</div>';
+  } else h += '<div class="db-nota">Sin datos</div>';
+  h += '</section>';
+  h += '<section class="db-card">' + _dashCab('Top planes');
   if(s.topPlanes.length){
-    html+='<div class="dash-section-with-chart">';
-    html+='<div class="dash-rows-container">';
-    const maxPl = s.topPlanes[0][1];
-    s.topPlanes.forEach(function(e){
-      const pct=Math.round(e[1]/s.total*100);
-      const barPct=Math.round(e[1]/maxPl*100);
-      // [v1.9.4] Mostrar nombre con espacios (Azul 1) en lugar de sanitizado (Azul_1)
-      const planDisplay = e[0].replace(/_/g,' ');
-      html+='<div class="dash-row no-click">';
-      html+=barHTML(barPct);
-      html+='<span class="dash-row-name" style="font-size:12px">'+escapeHtml(planDisplay)+'</span>';
-      html+='<span class="dash-row-pct">'+pct+'%</span>';
-      html+='<span class="dash-row-count">'+e[1].toLocaleString('es-MX')+'</span>';
-      html+='</div>';
+    const mx = s.topPlanes[0][1] || 1;
+    h += '<div class="db-lista">';
+    s.topPlanes.forEach(function(e, i){
+      const nombre = e[0].replace(/_/g, ' ');
+      h += _dashFila({ rank: i + 1, nombre: nombre, valor: e[1], pct: dashPct(e[1], s.total), barPct: Math.round(e[1] / mx * 100), barColor: _dashColorPlan(nombre) });
     });
-    html+='</div>';
-    // Donut visual al lado
-    html+='<div class="dash-donut-wrap">';
-    html+='<canvas id="donut-planes"></canvas>';
-    html+='<div class="dash-donut-center">';
-    html+='<div class="dash-donut-center-val">'+s.total.toLocaleString('es-MX')+'</div>';
-    html+='<div class="dash-donut-center-lbl">Total</div>';
-    html+='</div></div>';
-    html+='</div>'; // dash-section-with-chart
-  } else html+='<div style="font-size:12px;color:var(--label3)">Sin datos</div>';
-  html+='</div>';
-  html+='</div>';
+    h += '</div>';
+  } else h += '<div class="db-nota">Sin datos</div>';
+  h += '</section></div>';
 
-  // ─── [v1.9.8] Heatmap día-semana × hora ──────────────────────────────
-  html += renderHeatmapHTML(data);
-
-  body.innerHTML=html;
-  
-  // [v1.9.1] Renderizar Chart.js después de pintar el HTML
-  setTimeout(function(){
-    renderSparklines(data);
-    renderDonutPlanes(s.topPlanes, s.total);
-  }, 50);
+  h += renderHeatmapHTML(data);
+  body.innerHTML = h;
 }
 
-// [v1.9.9] Gráfico de barras por hora del día
-// [v1.9.24.1] Ahora usa data.stats.porHoraFiltrado (filtrado por territorio)
-// — antes mostraba siempre Nacional por restricción de quota, ya con Blaze
-// podemos mostrar el patrón real del territorio del usuario.
+// [v1.9.9] Actividad por hora del territorio (si no hay datos del territorio, la nacional).
 function renderHeatmapHTML(data){
   const rol = (asesorData && asesorData.rol ? asesorData.rol : 'asesor').toLowerCase();
-  
-  // Decidir fuente de datos: filtrado (regional/director con su territorio)
-  // vs nacional (director_nacional o sin filtro).
   let porHora = {};
-  let total = 0;
-  let useFiltered = false;
-  
-  // Si tenemos porHoraFiltrado con datos, usarlo (es del territorio actual)
+  let nacional = false;
   const phf = (data.stats && data.stats.porHoraFiltrado) || null;
-  if(phf){
-    let sumaFiltered = 0;
-    for(let h=0; h<24; h++) sumaFiltered += (phf[h] || 0);
-    if(sumaFiltered > 0){
-      porHora = phf;
-      total = sumaFiltered;
-      useFiltered = true;
-    }
-  }
-  
-  // Fallback: usar porDowHora (datos nacionales)
-  if(!useFiltered){
+  let suma = 0;
+  if(phf) for(let x = 0; x < 24; x++) suma += (phf[x] || 0);
+  if(suma > 0) porHora = phf;
+  else {
+    nacional = true;
     const pdh = data.porDowHora || {};
-    for(let h=0; h<24; h++){
-      let suma = 0;
-      for(let dow=0; dow<7; dow++) suma += (pdh[dow]||{})[h] || 0;
-      porHora[h] = suma;
-      total += suma;
-    }
+    for(let x = 0; x < 24; x++){ let t = 0; for(let dow = 0; dow < 7; dow++) t += (pdh[dow] || {})[x] || 0; porHora[x] = t; }
   }
-  
-  let maxVal = 0;
-  let peakHour = -1;
-  for(let h=0; h<24; h++){
-    if((porHora[h]||0) > maxVal){ maxVal = porHora[h]; peakHour = h; }
-  }
-  if(total === 0) return '';
-
-  const fmtHour = function(h){
-    return (h<10?'0'+h:h)+':00';
-  };
-  const fmtHour12 = function(h){
-    if(h === 0) return '12 AM';
-    if(h === 12) return '12 PM';
-    if(h < 12) return h+' AM';
-    return (h-12)+' PM';
-  };
-
-  // [v1.9.24.1] Etiqueta del scope: "Tu territorio" si está filtrado, "Nacional" si no
-  const scopeLabel = useFiltered ? 'Tu territorio' : 'Nacional';
-  const showScopeTag = !(useFiltered === false && rol === 'director_nacional');
-
-  let html = '<div class="dash-section">';
-  html += '<div class="dash-section-title">';
-  html += 'Actividad por hora del día';
-  if(showScopeTag){
-    html += ' <span class="dash-heatmap-scope-tag">'+scopeLabel+'</span>';
-  }
-  html += '<span class="dash-section-count">'+total.toLocaleString('es-MX')+' cotiz.</span>';
-  html += '</div>';
-
-  // [v1.9.24.1] Solo mostrar el aviso cuando es nacional Y el usuario tiene territorio asignado
-  if(!useFiltered && (rol === 'regional' || rol === 'director')){
-    html += '<div class="dash-heatmap-note">📊 No hay datos por hora de tu territorio en este período. Mostrando patrón nacional como referencia.</div>';
-  }
-
-  html += '<div class="dash-hourbar-list">';
-  for(let h=0; h<24; h++){
-    const v = porHora[h] || 0;
-    const pct = maxVal > 0 ? (v / maxVal * 100) : 0;
-    const isPeak = h === peakHour;
-    const isNight = (h >= 0 && h < 6) || h === 23;
-    html += '<div class="dash-hourbar-row'+(isPeak?' dash-hourbar-peak':'')+'">';
-    html += '<div class="dash-hourbar-label">'+fmtHour(h);
-    if(isNight && v > 0) html += ' <span class="dash-hourbar-night">🌙</span>';
-    html += '</div>';
-    html += '<div class="dash-hourbar-track">';
-    html += '<div class="dash-hourbar-fill" style="width:'+Math.max(0.3, pct)+'%"></div>';
-    html += '</div>';
-    html += '<div class="dash-hourbar-value">'+v.toLocaleString('es-MX')+'</div>';
-    html += '</div>';
-  }
-  html += '</div>';
-
-  if(peakHour >= 0 && maxVal > 0){
-    html += '<div class="dash-heatmap-peak">Hora pico: <b>'+fmtHour(peakHour)+'</b> ('+fmtHour12(peakHour)+') con '+maxVal.toLocaleString('es-MX')+' cotiz.</div>';
-  }
-
-  html += '</div>'; // dash-section
-  return html;
-}
-
-// [v1.9.1] Sparklines de los últimos N días (uno por KPI)
-function renderSparklines(data){
-  if(typeof Chart === 'undefined') return;
-  // data tiene { porDia: { 'YYYY-MM-DD': {total, asesoresActivos} } } si está disponible
-  const porDia = data.porDia || {};
-  const fechas = Object.keys(porDia).sort();
-  if(fechas.length < 2) return; // Necesitamos al menos 2 puntos para una línea
-  
-  const labels = fechas.map(function(f){ return f.slice(5); }); // MM-DD
-  const cotizDatos = fechas.map(function(f){ return (porDia[f]||{}).total || 0; });
-  const asesoresDatos = fechas.map(function(f){ return (porDia[f]||{}).asesoresActivos || 0; });
-  
-  const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-  const lineColor = isDark ? '#5BC2E7' : '#00A8E0';
-  const fillColor = isDark ? 'rgba(91,194,231,0.18)' : 'rgba(0,168,224,0.13)';
-  
-  const baseOpts = {
-    type: 'line',
-    options: {
-      responsive: true, maintainAspectRatio: false,
-      plugins: { legend:{display:false}, tooltip:{enabled:false} },
-      scales: {
-        x: { display:false }, y: { display:false, beginAtZero:true }
-      },
-      elements: {
-        line: { borderWidth: 2, tension: 0.4, borderColor: lineColor },
-        point: { radius: 0, hoverRadius: 4 }
-      },
-      animation: { duration: 600 }
-    }
-  };
-  
-  const c1 = document.getElementById('spark-cotiz');
-  if(c1){
-    new Chart(c1, Object.assign({}, baseOpts, {
-      data: { labels: labels, datasets: [{
-        data: cotizDatos, fill:true, backgroundColor: fillColor, borderColor: lineColor
-      }]}
-    }));
-  }
-  const c2 = document.getElementById('spark-asesores');
-  if(c2){
-    new Chart(c2, Object.assign({}, baseOpts, {
-      data: { labels: labels, datasets: [{
-        data: asesoresDatos, fill:true, backgroundColor: fillColor, borderColor: lineColor
-      }]}
-    }));
-  }
-}
-
-// [v1.9.1] Donut chart del mix de planes
-function renderDonutPlanes(topPlanes, total){
-  if(typeof Chart === 'undefined') return;
-  const canvas = document.getElementById('donut-planes');
-  if(!canvas || !topPlanes || topPlanes.length === 0) return;
-  
-  // [v1.9.3] Colores OFICIALES de los planes (mismos que el cotizador)
-  const PLAN_COLOR_MAP = {
-    'Azul 1':   '#0288D1',
-    'Azul 2':   '#01579B',
-    'Azul 3':   '#039BE5',
-    'Azul_1':   '#0288D1',  // claves sanitizadas
-    'Azul_2':   '#01579B',
-    'Azul_3':   '#039BE5',
-    'Plata':    '#78909C',
-    'Oro':      '#FFB300',
-    'Black':    '#1C1C1E',
-    'Platino':  '#185FA5',
-    'Diamante': '#5856D6',
-    'Platino +':'#5E35B1',
-    'Titanio':  '#878681'
-  };
-  const colorByPlan = function(planName){
-    return PLAN_COLOR_MAP[planName] || '#94A3B8';
-  };
-  
-  // [v1.9.4] Mostrar nombre con espacios en labels del donut
-  const labels = topPlanes.map(function(p){ return p[0].replace(/_/g,' '); });
-  const values = topPlanes.map(function(p){ return p[1]; });
-  const colors = topPlanes.map(function(p){ return colorByPlan(p[0]); });
-  
-  new Chart(canvas, {
-    type: 'doughnut',
-    data: {
-      labels: labels,
-      datasets: [{
-        data: values,
-        backgroundColor: colors,
-        borderWidth: 0,
-        spacing: 2
-      }]
-    },
-    options: {
-      responsive: true, maintainAspectRatio: false,
-      cutout: '70%',
-      plugins: {
-        legend: { display: false },
-        tooltip: {
-          callbacks: {
-            label: function(ctx){
-              const pct = Math.round(ctx.parsed / total * 100);
-              return ctx.label + ': ' + ctx.parsed + ' (' + pct + '%)';
-            }
-          }
-        }
-      },
-      animation: { animateRotate: true, duration: 800 }
-    }
+  const r = dashHoras(porHora);
+  if(r.total === 0) return '';
+  const hh = function(x){ return (x < 10 ? '0' + x : x) + ':00'; };
+  let h = '<section class="db-card">' + _dashCab('Actividad por hora', (nacional && (rol === 'regional' || rol === 'director')) ? 'Nacional' : '');
+  h += '<div class="db-horas">';
+  r.cols.forEach(function(c){
+    const etiqueta = (r.cols.length > 14 && c.h % 2) ? '' : c.h;   // con muchas columnas, una sí y otra no
+    h += '<div title="' + hh(c.h) + ' · ' + _dashN(c.v) + '"><i class="' + (c.pico ? 'pico' : '') + '" style="height:' + Math.max(4, Math.round(c.v / r.max * 92)) + 'px"></i><span>' + etiqueta + '</span></div>';
   });
+  h += '</div>';
+  h += '<div class="db-nota">Hora pico <b>' + hh(r.pico) + '</b> · ' + _dashN(r.max) + ' cotizaciones</div>';
+  h += '</section>';
+  return h;
 }
 
 function renderMiActividad(data){
   renderChips();
-  const body=document.getElementById('dash-body');
-  const yo=asesorData.attuid;
-  const s=data.stats;
-
-  // [v1.10.18] Helper: sanitización idéntica a la de filtrarYAgregar / registrarCotizacion
-  const _k=function(str){return String(str||'').replace(/[\/\.\[\]\$#\*~`]/g,'_').replace(/\s+/g,'_');};
-
-  // Leer el consolidado cacheado una sola vez (lo usan miCount y miTiendaCount)
-  const _cacheC=(function(){
-    const key=data.rango.dias.join(',');
-    const entry=dashCache[key];
+  const body = document.getElementById('dash-body');
+  const yo = asesorData.attuid;
+  const s = data.stats;
+  // [v1.10.18] Misma limpieza de llaves que registrarCotizacion
+  const _k = function(str){ return String(str || '').replace(/[\/\.\[\]\$#\*~`]/g, '_').replace(/\s+/g, '_'); };
+  const _cacheC = (function(){
+    const entry = dashCache[data.rango.dias.join(',')];
     return (entry && entry.data) ? entry.data : (entry || {});
   })();
-
-  // Stats personales: cotizaciones del asesor en el período actual
-  const miCount=(data.rango.dias.length>0)
-    ? ((_cacheC.asesor||{})[yo]||0)
-    : 0;
-
-  // [v1.10.18 BUG FIX] "En la tienda" debe ser el total de LA TIENDA del asesor,
-  // NO el total nacional. ANTES se mostraba s.total que, para un asesor (sin
-  // filtro de región/tienda en obtenerDashboard), es el contador GLOBAL de
-  // todas las tiendas del país → números exorbitantes (ej. 3,157).
-  // AHORA leemos el contador específico de asesorData.tienda del consolidado.
-  const miTiendaCount=(function(){
-    if(data.rango.dias.length===0) return 0;
-    const miTienda=asesorData.tienda || asesorData.sucursal || '';
-    if(!miTienda) return 0;
-    return (_cacheC.tienda||{})[_k(miTienda)]||0;
-  })();
-
-  let html='';
-  // Mini stats (período actual + hoy + esta semana fijos)
-  html+='<div class="dash-stats-grid">';
-  html+='<div class="dash-stat-card"><div class="dash-stat-label">Mis cotizaciones</div><div class="dash-stat-value">'+miCount.toLocaleString('es-MX')+'</div></div>';
-  html+='<div class="dash-stat-card"><div class="dash-stat-label">En la tienda</div><div class="dash-stat-value">'+miTiendaCount.toLocaleString('es-MX')+'</div></div>';
-  html+='</div>';
-
-  if(miCount===0){
-    html+='<div class="dash-empty">Aún no tienes cotizaciones en este período. ¡Manos a la obra!</div>';
-    body.innerHTML=html;
+  const miCount = data.rango.dias.length > 0 ? ((_cacheC.asesor || {})[yo] || 0) : 0;
+  // [v1.10.18] "En la tienda" = total de LA TIENDA del asesor, no el nacional.
+  const miTienda = asesorData.tienda || asesorData.sucursal || '';
+  const miTiendaCount = (data.rango.dias.length > 0 && miTienda) ? ((_cacheC.tienda || {})[_k(miTienda)] || 0) : 0;
+  let h = '<div class="db-kpis"><div class="db-kpi"><span>Mis cotizaciones</span><b>' + _dashN(miCount) + '</b></div>'
+    + '<div class="db-kpi"><span>En la tienda</span><b>' + _dashN(miTiendaCount) + '</b></div></div>';
+  if(miCount === 0){
+    body.innerHTML = h + '<div class="db-vacio">Aún no tienes cotizaciones en este período.</div>';
     return;
   }
-
-  // Tu top equipos / planes (sin filtros aún - aproximado por la tienda)
-  html+='<div class="dash-section">';
-  html+='<div class="dash-section-title">Tu tienda</div>';
-  html+='<div class="dash-row no-click"><span class="dash-row-name">'+escapeHtml(asesorData.tienda||asesorData.sucursal||'—')+'</span></div>';
-  html+='<div class="dash-row no-click"><span class="dash-row-name" style="font-size:11px;color:var(--label3)">Región: '+escapeHtml(asesorData.region||'—')+'</span></div>';
-  html+='</div>';
-
-  // Top equipos / planes globales (referencia)
-  html+='<div class="dash-two-col">';
-  html+='<div class="dash-section"><div class="dash-section-title">Equipos top (global)</div>';
-  if(s.topEquipos.length){
-    s.topEquipos.slice(0,5).forEach(function(e){
-      const meta=s.equipoMeta[e[0]]||{};
-      const nombre=meta.nombre||e[0];
-      html+='<div class="dash-row no-click"><span class="dash-row-name" style="font-size:12px">'+escapeHtml(nombre)+'</span><span class="dash-row-count">'+e[1]+'</span></div>';
-    });
-  }
-  html+='</div>';
-  html+='<div class="dash-section"><div class="dash-section-title">Planes top</div>';
-  if(s.topPlanes.length){
-    s.topPlanes.slice(0,5).forEach(function(e){
-      html+='<div class="dash-row no-click"><span class="dash-row-name" style="font-size:12px">'+escapeHtml(e[0])+'</span><span class="dash-row-count">'+e[1]+'</span></div>';
-    });
-  }
-  html+='</div>';
-  html+='</div>';
-
-  body.innerHTML=html;
+  h += '<div class="db-dos">';
+  h += '<section class="db-card">' + _dashCab('Equipos top', 'global') + '<div class="db-lista">';
+  const mxE = s.topEquipos.length ? (s.topEquipos[0][1] || 1) : 1;
+  s.topEquipos.slice(0, 5).forEach(function(e, i){
+    const meta = s.equipoMeta[e[0]] || {};
+    h += _dashFila({ rank: i + 1, nombre: meta.nombre || e[0], valor: e[1], barPct: Math.round(e[1] / mxE * 100) });
+  });
+  h += '</div></section>';
+  h += '<section class="db-card">' + _dashCab('Planes top') + '<div class="db-lista">';
+  const mxP = s.topPlanes.length ? (s.topPlanes[0][1] || 1) : 1;
+  s.topPlanes.slice(0, 5).forEach(function(e, i){
+    const nombre = e[0].replace(/_/g, ' ');
+    h += _dashFila({ rank: i + 1, nombre: nombre, valor: e[1], barPct: Math.round(e[1] / mxP * 100), barColor: _dashColorPlan(nombre) });
+  });
+  h += '</div></section></div>';
+  body.innerHTML = h;
 }
+
+// [v1.73.33] Las gráficas de Chart.js (sparklines y dona de planes) se fueron con la
+// piel nueva: la tendencia va en SVG (dashSpark) y Top planes es una lista.
+
 
 function showAsesorDetail(attuid, count){
   // [v1.8.9] Reescritura completa: construir el modal desde cero con
@@ -14535,6 +14210,7 @@ function closeFlyerPreview(){
 async function shareFlyerImage(){
   // [v1.73.0] La vista previa también sirve a la hoja de recomendación.
   if(_flyerModo==='reco') return recoCompartirHoja();
+  if(_flyerModo==='servicio') return svCompartirImagen();   // [v1.73.33] cotización de servicio
   if(!lastGeneratedBlob){alert('Imagen no lista');return;}
   
   const fileName = 'cotizacion-primemx-' + Date.now() + '.png';
@@ -14650,18 +14326,25 @@ function revertirCotizacionEncolada(cotizacionId){
           const kAtt = k(data.attuid);
           const kEq  = k(data.equipoId);
           const kPl  = k(data.plan||'_SIN_PLAN');
-          await firestoreFns.setDoc(resRef, {
+          const _dec = {
             total: dec,
             region: {[kReg]: dec},
             tienda: {[kTie]: dec},
             tiendaRegion: {[kReg]: {[kTie]: dec}},
             asesor: {[kAtt]: dec},
             asesorTienda: {[kTie]: {[kAtt]: dec}},
-            equipo: {[kEq]: dec},
             plan: {[kPl]: dec},
-            equipoTienda: {[kTie]: {[kEq]: dec}},
             planTienda: {[kTie]: {[kPl]: dec}}
-          }, {merge: true});
+          };
+          if(data.tipoCotizacion === 'SERVICIO'){
+            // [v1.73.33] Servicio: sin equipo, baja su propio contador
+            _dec.servicio = dec;
+            _dec.servicioTienda = {[kTie]: dec};
+          } else {
+            _dec.equipo = {[kEq]: dec};
+            _dec.equipoTienda = {[kTie]: {[kEq]: dec}};
+          }
+          await firestoreFns.setDoc(resRef, _dec, {merge: true});
           // [v1.10.26] Decrementar también el contador de tipo de operación
           // si la cotización revertida lo tenía.
           const _tipo = data.tipoOperacion;
@@ -14696,6 +14379,400 @@ function cotSendImage(){
   generateFlyerImage().catch(function(err){
     alert('Error: ' + err.message);
   });
+}
+
+/* ═══ [v1.73.33] COTIZACIÓN DE SERVICIO · AT&T Lite ═════════════════════════
+   "Escoge la plataforma" → Servicio. Solo planes AT&T Lite, solo pospago (con
+   servicio no se renueva) y con equipo propio: sin enganche, depósito, seguro,
+   PDF, comisión ni comparar planes. Vive en su propio modal (#sv-overlay) con
+   la piel del de equipo, así el flujo de equipo no se toca.
+   Cuenta como cualquier cotización (total, tienda, asesor, plan, hora,
+   portabilidad, control y Pospago) más su contador `servicio`; no suma en
+   equipos. Con equipo = total − servicio. */
+// <sv-puro>
+// Parrilla tal cual del manual "Nuevas activaciones AT&T Lite" (a partir del 07-may-2026).
+// La renta con portabilidad es la de su tabla, no se calcula. `base` = AT&T Lite: trae
+// Add on Control incluido y 3 redes; las promociones "a partir de AT&T Lite 1" no le aplican.
+var LITE_PLANES = [
+  { id: 'lite',  nombre: 'AT&T Lite',   corto: 'Lite',   renta: 299, gb: 4,   redes: 3, rentaPort: 270, portPct: 10, base: true },
+  { id: 'lite1', nombre: 'AT&T Lite 1', corto: 'Lite 1', renta: 349, gb: 12,  redes: 6, rentaPort: 315, portPct: 10 },
+  { id: 'lite2', nombre: 'AT&T Lite 2', corto: 'Lite 2', renta: 449, gb: 20,  redes: 6, rentaPort: 360, portPct: 20 },
+  { id: 'lite3', nombre: 'AT&T Lite 3', corto: 'Lite 3', renta: 549, gb: 30,  redes: 6, rentaPort: 440, portPct: 20 },
+  { id: 'lite4', nombre: 'AT&T Lite 4', corto: 'Lite 4', renta: 669, gb: 50,  redes: 6, rentaPort: 502, portPct: 25 },
+  { id: 'lite5', nombre: 'AT&T Lite 5', corto: 'Lite 5', renta: 999, gb: 120, redes: 6, rentaPort: 750, portPct: 25 }
+];
+var LITE_CONTROL = 50;   // Add on Control al mes, de AT&T Lite 1 a AT&T Lite 5
+// Vigencias de los promocionales (todos extendidos al 31-dic-2026). Al vencer se apagan
+// solos: sin descuento por portabilidad, Control a $50 y TikTok fuera de la lista.
+// Si AT&T los extiende, solo se cambia `hasta`.
+var LITE_PROMOS = {
+  portabilidad:       { desde: '2026-05-07', hasta: '2026-12-31' },  // 10/20/25% x 6 meses, equipo propio
+  controlSinCosto:    { desde: '2026-09-02', hasta: '2026-12-31' },  // 12 meses, Lite 1 a 5, solo con portabilidad
+  tiktok:             { desde: '2026-08-06', hasta: '2026-12-31' },  // red ilimitada a elegir, Lite 1 a 5
+  sinCargoActivacion: { desde: '2025-09-08', hasta: '2026-12-31' }   // activaciones con portabilidad
+};
+// Apps del catálogo Lite. Messenger y Uber Eats no van aparte: cuentan dentro de Facebook y Uber.
+var LITE_REDES = ['Facebook', 'WhatsApp', 'X', 'Instagram', 'Google Maps', 'Uber', 'Telegram', 'Pinterest', 'LinkedIn', 'Snapchat', 'Waze', 'Rappi', 'DiDi'];
+var SV_MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+function svVigente(p, hoy){ return !!p && hoy >= p.desde && hoy <= p.hasta; }
+function svPlan(id){
+  for(var i = 0; i < LITE_PLANES.length; i++){ if(LITE_PLANES[i].id === id) return LITE_PLANES[i]; }
+  return null;
+}
+function svFechaCorta(iso){
+  var p = String(iso || '').split('-');
+  return p.length === 3 ? parseInt(p[2], 10) + ' ' + SV_MESES[parseInt(p[1], 10) - 1] + ' ' + p[0] : '';
+}
+// st = {plan, port, control, rentas}; hoy = 'AAAA-MM-DD' (fecha local). Todo lo que pintan el
+// modal, el texto y la imagen, con las vigencias ya aplicadas. null mientras no haya plan.
+function svCalcular(st, hoy){
+  var pl = svPlan(st && st.plan);
+  if(!pl) return null;
+  var portDisp = svVigente(LITE_PROMOS.portabilidad, hoy);
+  var port = !!st.port && portDisp;
+  var incl = !!pl.base;
+  var ctlPromo = !incl && svVigente(LITE_PROMOS.controlSinCosto, hoy);
+  var ctlGratis = ctlPromo && port && !!st.control;
+  var ctlCargo = (!incl && st.control && !ctlGratis) ? LITE_CONTROL : 0;
+  var rentas = Math.max(0, Math.min(3, parseInt(st.rentas, 10) || 0));
+  var tiktok = !incl && svVigente(LITE_PROMOS.tiktok, hoy);
+  var vig = [];
+  if(port) vig.push(LITE_PROMOS.portabilidad.hasta);
+  if(ctlGratis) vig.push(LITE_PROMOS.controlSinCosto.hasta);
+  if(tiktok) vig.push(LITE_PROMOS.tiktok.hasta);
+  vig.sort();
+  return {
+    plan: pl, portDisponible: portDisp, port: port, portPct: pl.portPct,
+    descuento: port ? pl.renta - pl.rentaPort : 0,
+    controlIncluido: incl, control: incl || !!st.control, controlGratis: ctlGratis, controlCargo: ctlCargo,
+    controlDesc: incl ? 'Incluido' : ((ctlPromo && port) ? 'Sin costo 12 meses' : '$' + LITE_CONTROL + '/mes'),
+    controlPromo: ctlPromo,
+    rentas: rentas, inicial: rentas * pl.renta,
+    mensual: (port ? pl.rentaPort : pl.renta) + ctlCargo,   // lo que paga hoy (con portabilidad, los 6 meses)
+    fija: pl.renta + ctlCargo,                              // sin descuento (después de los 6 meses)
+    tiktok: tiktok,
+    redes: LITE_REDES.concat(tiktok ? ['TikTok'] : []),
+    sinCargoActivacion: port && svVigente(LITE_PROMOS.sinCargoActivacion, hoy),
+    vigencia: vig.length ? vig[0] : null
+  };
+}
+// Registro para /cotizaciones y /resumenes. Sin campos de equipo: persistirCotizacion
+// y la reversión reconocen tipoCotizacion SERVICIO y no tocan los contadores de equipos.
+function svArmarPayload(c, asesor, canal, ahora, rnd){
+  if(!c || !asesor || !asesor.attuid) return null;
+  var p2 = function(n){ return String(n).padStart(2, '0'); };
+  return {
+    id: [asesor.attuid, 'SERVICIO', c.plan.id, ahora.getTime(), rnd].join('_'),
+    canal: canal,
+    timestamp: ahora.toISOString(),
+    fecha: ahora.getFullYear() + '-' + p2(ahora.getMonth() + 1) + '-' + p2(ahora.getDate()),
+    horaLocal: ahora.getHours(),
+    attuid: asesor.attuid,
+    nombre: asesor.name || '',
+    tienda: asesor.tienda || asesor.sucursal || '',
+    region: asesor.region || '',
+    rol: asesor.rol || 'asesor',
+    tipoCotizacion: 'SERVICIO',
+    plan: c.plan.nombre,
+    planRenta: c.plan.renta,
+    mensualidad: c.mensual,
+    rentasGarantia: c.rentas,
+    pagoInicial: c.inicial,
+    conPortabilidad: c.port,
+    conSeguro: false,
+    conControl: c.control && !c.controlIncluido,   // en AT&T Lite viene en el plan, no se vende aparte
+    conAccesorios: false,
+    numAccesorios: 0,
+    tipoOperacion: 'POSPAGO'
+  };
+}
+// Mensaje de WhatsApp. Mismo tono y cierre que el de equipo.
+function svTexto(c, cliente, perfil){
+  var fmx = function(n){ return Number(n).toLocaleString('es-MX'); };
+  var nom = String(cliente || '').trim().split(/\s+/).slice(0, 2).join(' ');
+  var ases = String((perfil && perfil.name) || '').split(/\s+/)[0] || 'su asesor';
+  var m = (nom ? '¡Hola ' + nom + '! 👋\n' : '¡Hola! 👋\n');
+  m += 'Soy ' + ases + ' de AT&T. Le comparto su cotización personalizada:\n\n';
+  m += '📶 *Plan ' + c.plan.nombre + '*\n';
+  m += '• ' + c.plan.gb + ' GB de navegación libre\n';
+  m += '• ' + c.plan.redes + ' redes sociales ilimitadas a elegir' + (c.tiktok ? ' (TikTok incluido)' : '') + '\n';
+  m += '• Minutos y SMS ilimitados en México, Estados Unidos y Canadá\n';
+  m += '• Sin plazos forzosos\n';
+  if(c.port) m += '🔄 Con portabilidad: ' + c.portPct + '% de descuento en la renta x 6 meses\n';
+  if(c.controlIncluido) m += '🔒 Control de datos incluido\n';
+  else if(c.controlGratis) m += '🔒 Control de datos sin costo por 12 meses\n';
+  else if(c.controlCargo) m += '🔒 Control de datos: $' + fmx(c.controlCargo) + '/mes\n';
+  m += '🎁 1 GB extra por 7 días al activar' + (c.sinCargoActivacion ? ' y sin cargo por activación' : '') + '\n\n';
+  m += '💵 *Pago inicial: $' + fmx(c.inicial) + '*\n';
+  if(c.rentas > 0) m += '• ' + c.rentas + ' renta' + (c.rentas > 1 ? 's' : '') + ' en garantía\n';
+  m += '📅 *Mensualidad: $' + fmx(c.mensual) + '*\n';
+  if(c.port) m += '_(Después de 6 meses: $' + fmx(c.fija) + '/mes)_\n';
+  m += '\n✅ Mi recomendación: avancemos hoy. ' + (c.port ? 'Su número se conserva y yo' : 'Yo') + ' me encargo de todo el proceso.\n\n';
+  if(perfil && perfil.name){
+    m += '*Atendido por:*\n👤 ' + perfil.name + '\n';
+    if(perfil.phone) m += '📞 ' + perfil.phone + '\n';
+    if(perfil.sucursal) m += '🏢 ' + perfil.sucursal + '\n';
+    m += '\n';
+  }
+  m += '*Cotización generada por Prime MX*';
+  return m;
+}
+// </sv-puro>
+
+var svState = { plan: null, port: false, control: false, rentas: 0, cliente: '' };
+var _svUltima = null;       // lo que lleva la imagen generada (para registrarla al compartir)
+var _svGenerando = false;
+const SV_PIN = { n: 'Google Maps', bg: '#FFFFFF', fg: '#EA4335', d: 'M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5z' };
+
+function svCalcHoy(){ return svCalcular(svState, _hoyISO()); }
+function svAbrir(){
+  svState = { plan: null, port: false, control: false, rentas: 0, cliente: '' };
+  const inp = document.getElementById('sv-cliente');
+  if(inp) inp.value = '';
+  svRender();
+  document.getElementById('sv-overlay').classList.add('show');
+}
+function svCerrar(){
+  const ov = document.getElementById('sv-overlay');
+  if(ov) ov.classList.remove('show');
+}
+function svClienteOnInput(ev){ svState.cliente = (ev && ev.target ? ev.target.value : '').trim(); }
+function svElegirPlan(id){
+  svState.plan = id;
+  const c = svCalcHoy();
+  if(c && c.controlPromo && svState.port) svState.control = true;   // con portabilidad, Control sin costo
+  svRender();
+}
+function svTogglePort(){
+  const c0 = svCalcHoy();
+  if(!c0 || !c0.portDisponible) return;
+  svState.port = !svState.port;
+  const c = svCalcHoy();
+  if(c && c.controlPromo) svState.control = svState.port;   // el Control sin costo va con la portabilidad
+  svRender();
+}
+function svToggleControl(){
+  const c = svCalcHoy();
+  if(!c || c.controlIncluido) return;   // en AT&T Lite viene incluido
+  svState.control = !svState.control;
+  svRender();
+}
+function svSetRentas(n){ svState.rentas = n; svRender(); }
+
+function svRender(){
+  const c = svCalcHoy();
+  const fmx = function(n){ return n.toLocaleString('es-MX'); };
+  const grid = document.getElementById('sv-planes');
+  if(!grid) return;
+  grid.innerHTML = LITE_PLANES.map(function(p){
+    const on = p.id === svState.plan;
+    return '<button type="button" class="sv-pl' + (on ? ' on' : '') + '" aria-pressed="' + on + '" onclick="svElegirPlan(\'' + p.id + '\')">'
+      + '<span>' + p.corto + '</span><b>' + p.gb + ' GB</b><small>$' + fmx(p.renta) + '</small></button>';
+  }).join('');
+  ['sv-pago', 'sv-servicios', 'sv-resumen'].forEach(function(id){
+    const el = document.getElementById(id);
+    if(el) el.hidden = !c;
+  });
+  document.querySelectorAll('#sv-overlay .ct-acciones .cot-btn').forEach(function(b){ b.disabled = !c; });
+  if(!c) return;
+  document.querySelectorAll('#sv-rentas .cot-pill').forEach(function(b){
+    const on = Number(b.getAttribute('data-n')) === c.rentas;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
+  const port = document.getElementById('sv-port');
+  port.hidden = !c.portDisponible;
+  port.classList.toggle('on', c.port);
+  port.setAttribute('aria-pressed', String(c.port));
+  document.getElementById('sv-port-desc').textContent = c.portPct + '% x 6 meses';
+  const ctl = document.getElementById('sv-control');
+  ctl.classList.toggle('on', c.control);
+  ctl.classList.toggle('fijo', c.controlIncluido);
+  ctl.setAttribute('aria-pressed', String(c.control));
+  document.getElementById('sv-control-desc').textContent = c.controlDesc;
+
+  let r = '<div class="ct-totales"><div class="ct-total"><span>Pago inicial</span><b>$' + fmx(c.inicial) + '</b></div>'
+    + '<div class="ct-total"><span>Mensualidad total</span><b>$' + fmx(c.mensual) + '</b></div></div><div class="ct-desglose">';
+  if(c.rentas > 0) r += '<div class="cot-resumen-row"><span class="cot-resumen-label">' + c.rentas + ' renta' + (c.rentas > 1 ? 's' : '') + ' en garantía</span><span class="cot-resumen-val">$' + fmx(c.inicial) + '</span></div>';
+  r += '<div class="cot-resumen-row' + (c.rentas > 0 ? ' ct-sep' : '') + '"><span class="cot-resumen-label">Renta ' + c.plan.nombre + '</span><span class="cot-resumen-val">$' + fmx(c.plan.renta) + '</span></div>';
+  if(c.port) r += '<div class="cot-resumen-row discount"><span class="cot-resumen-label">Descuento portabilidad (-' + c.portPct + '%)</span><span class="cot-resumen-val">-$' + fmx(c.descuento) + '</span></div>';
+  if(c.controlIncluido) r += '<div class="cot-resumen-row"><span class="cot-resumen-label">Control de datos</span><span class="cot-resumen-val">Incluido</span></div>';
+  else if(c.controlGratis) r += '<div class="cot-resumen-row discount"><span class="cot-resumen-label">Control de datos (12 meses)</span><span class="cot-resumen-val">Sin costo</span></div>';
+  else if(c.controlCargo) r += '<div class="cot-resumen-row"><span class="cot-resumen-label">Control de datos</span><span class="cot-resumen-val">+$' + fmx(c.controlCargo) + '</span></div>';
+  r += '<div class="sv-incluye"><span><b>' + c.plan.gb + ' GB</b> · ' + c.plan.redes + ' redes sociales ilimitadas' + (c.tiktok ? ' · TikTok disponible' : '') + '</span>'
+    + '<span>Minutos y SMS ilimitados MEX·EUA·CAN</span>'
+    + '<span>1 GB extra por 7 días al activar' + (c.sinCargoActivacion ? ' · sin cargo por activación' : '') + '</span></div>';
+  r += '</div>';
+  if(c.port) r += '<div class="ct-port-nota">Descuento por 6 meses, después: $' + fmx(c.fija) + '/mes</div>';
+  if(c.vigencia) r += '<div class="sv-vig">Promociones vigentes al ' + svFechaCorta(c.vigencia) + '</div>';
+  document.getElementById('sv-resumen').innerHTML = r;
+}
+
+function svPayload(canal, c){
+  const rnd = Math.random().toString(16).slice(2, 8);
+  return svArmarPayload(c, asesorData, canal, new Date(), rnd);
+}
+function svClave(c){ return 'SV|' + (c && c.plan ? c.plan.id : ''); }
+function svPerfil(){
+  return (typeof getPerfilEfectivo === 'function') ? getPerfilEfectivo() : {
+    name: (asesorData ? asesorData.name : ''), phone: (asesorData ? asesorData.phone : ''), sucursal: (asesorData ? asesorData.sucursal : '')
+  };
+}
+
+// Texto por WhatsApp: igual que el de equipo, se espera a que la cotización quede
+// registrada (o 6 s) antes de abrir el selector de compartir.
+function svEnviarTexto(){
+  const c = svCalcHoy();
+  if(!c) return;
+  const msg = svTexto(c, svState.cliente, svPerfil());
+  const payload = svPayload('texto', c);
+  const btn = document.querySelector('#sv-overlay button[onclick="svEnviarTexto()"]');
+  let html0 = null;
+  if(btn){
+    html0 = btn.innerHTML;
+    btn.innerHTML = '<span class="ct-spin" role="img" aria-label="Enviando"></span>';
+    btn.style.pointerEvents = 'none';
+  }
+  const reg = registrarCotizacion('texto', { payload: payload, clave: svClave(c) }).catch(function(e){
+    console.warn('[servicio texto] registro:', e);
+    return false;
+  });
+  const tope = new Promise(function(res){ setTimeout(function(){ res('timeout'); }, 6000); });
+  Promise.race([reg, tope]).then(function(){
+    if(btn && html0 !== null){ btn.innerHTML = html0; btn.style.pointerEvents = ''; }
+    enviarCotizacionTexto(msg, payload ? payload.id : null, false);
+    svCerrar();
+  });
+}
+
+// Imagen para el cliente: mismas piezas que la de equipo (cabecera, saludo y pie).
+function svFlyerHTML(c, cliente){
+  const fmx = function(n){ return n.toLocaleString('es-MX'); };
+  const ACC = '#E8336F';
+  const fila = 'display:flex;justify-content:space-between;align-items:center;padding:9px 0;font-size:13px;border-top:1px solid #E8EBEF';
+  let h = '<div class="flyer-v3">' + _flyerHead() + _flyerGreet({ cliente: cliente });
+  h += '<div style="margin:6px 26px 0;border-radius:16px;padding:18px 20px;background:linear-gradient(135deg,#EE4A9B 0%,#E2353F 100%);color:#FFFFFF;display:flex;align-items:center;justify-content:space-between;gap:12px">';
+  h += '<div style="min-width:0"><div style="font-size:11px;letter-spacing:.16em;text-transform:uppercase;opacity:.9;font-weight:700">Plan</div><div style="font-size:28px;font-weight:900;letter-spacing:-.02em;line-height:1.05">' + c.plan.nombre + '</div></div>';
+  h += '<div style="text-align:right;flex-shrink:0"><div style="font-size:40px;font-weight:900;letter-spacing:-.03em;line-height:1">' + c.plan.gb + '<span style="font-size:18px"> GB</span></div><div style="font-size:12px;opacity:.9;margin-top:3px">navegación libre</div></div></div>';
+  h += '<div style="display:flex;gap:11px;padding:14px 26px 4px">';
+  h += '<div style="flex:1;border:1px solid #E8EBEF;border-radius:12px;padding:13px"><div style="font-size:10px;letter-spacing:.1em;color:#86868B;text-transform:uppercase;font-weight:600">Pago inicial</div>';
+  h += '<div style="font-size:23px;font-weight:800;color:#0B1A2B;margin-top:6px;letter-spacing:-.01em">$' + fmx(c.inicial) + '<span style="font-size:13px;color:#A0A8B5">**</span></div>';
+  if(c.rentas > 0) h += '<div style="font-size:11px;color:#6B7A90;margin-top:3px">' + c.rentas + ' renta' + (c.rentas > 1 ? 's' : '') + ' en garantía</div>';
+  h += '</div>';
+  h += '<div style="flex:1;border:1px solid #E8EBEF;border-radius:12px;padding:13px"><div style="font-size:10px;letter-spacing:.1em;color:#86868B;text-transform:uppercase;font-weight:600">Total mensual</div>';
+  h += '<div style="font-size:23px;font-weight:800;color:#0B1A2B;margin-top:6px;letter-spacing:-.01em">$' + fmx(c.fija) + '<span style="font-size:13px;color:#A0A8B5">/mes</span></div>';
+  if(c.port) h += '<div style="font-size:11px;color:#16A34A;font-weight:700;margin-top:3px">$' + fmx(c.mensual) + ' los primeros 6 meses</div>';
+  h += '</div></div>';
+  h += '<div style="margin:14px 26px 0"><div style="font-size:15px;font-weight:800;color:#0B1A2B;letter-spacing:-.01em;margin-bottom:8px">Detalle del plan</div>';
+  h += '<div style="border:1px solid #E8EBEF;border-radius:12px;padding:2px 14px 6px;border-left:3px solid ' + ACC + '">';
+  h += '<div style="' + fila + ';border-top:0"><span style="color:#55637A">Renta ' + c.plan.nombre + '</span><span style="font-weight:700;color:#0B1A2B">$' + fmx(c.plan.renta) + '</span></div>';
+  if(c.controlIncluido) h += '<div style="' + fila + '"><span style="color:#55637A">Control de datos</span><span style="font-weight:700;color:#0B1A2B">Incluido</span></div>';
+  else if(c.controlGratis) h += '<div style="' + fila + '"><span style="color:#55637A;line-height:1.4">Control de datos<br><span style="font-size:11px;color:#6B7A90">12 meses</span></span><span style="font-weight:700;color:#16A34A">Sin costo</span></div>';
+  else if(c.controlCargo) h += '<div style="' + fila + '"><span style="color:#55637A">Control de datos</span><span style="font-weight:700;color:#0B1A2B">$' + fmx(c.controlCargo) + '</span></div>';
+  h += '<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0 9px;font-size:14px;border-top:2px solid ' + ACC + '"><span style="font-weight:800;color:#0B1A2B">Total mensual</span><span style="font-weight:800;color:#0B1A2B">$' + fmx(c.fija) + '</span></div>';
+  if(c.port) h += '<div style="display:flex;justify-content:space-between;align-items:flex-start;padding:9px 0 10px;font-size:13px;border-top:1px solid #E8EBEF"><span style="color:#16A34A;line-height:1.4">Con portabilidad<br><span style="font-size:11px;color:#6B7A90">primeros 6 meses, ' + c.portPct + '% en la renta</span></span><span style="font-weight:800;color:#16A34A;white-space:nowrap">$' + fmx(c.mensual) + '</span></div>';
+  h += '</div></div>';
+  const iconos = c.redes.map(function(n){ return n === 'Google Maps' ? SV_PIN : FLYER_SOCIAL.find(function(s){ return s.n === n; }); }).filter(Boolean);
+  h += '<div style="margin:12px 26px 0;background:#FFFFFF;border:1px solid #ECECEC;border-radius:12px;padding:11px 14px;text-align:center">';
+  h += '<div style="font-size:10px;color:#515154;font-weight:600;margin-bottom:8px">' + c.plan.redes + ' redes sociales ilimitadas* a elegir entre:</div>';
+  h += '<div style="display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap">';
+  iconos.forEach(function(s){
+    h += '<span style="width:24px;height:24px;border-radius:6px;background:' + s.bg + ';' + (s.bg === '#FFFFFF' ? 'box-shadow:inset 0 0 0 1px #E3E6EA;' : '') + 'display:inline-flex;align-items:center;justify-content:center;overflow:hidden">';
+    h += s.img ? '<img src="' + s.img + '" alt="' + s.n + '" style="width:' + (s.w || 16) + 'px;height:auto;display:block">'
+      : '<svg width="16" height="16" viewBox="0 0 24 24" fill="' + (s.fg || '#fff') + '"><path d="' + s.d + '"/></svg>';
+    h += '</span>';
+  });
+  h += '</div></div>';
+  const ic = {
+    tel: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 2 .7 2.9a2 2 0 0 1-.5 2.1L8 10a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.5c.9.3 1.9.6 2.9.7a2 2 0 0 1 1.7 2z"/></svg>',
+    lib: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>',
+    gb: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12v10H4V12M2 7h20v5H2zM12 22V7M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7zM12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z"/></svg>'
+  };
+  const items = [[ic.tel, 'Minutos y SMS<br>ilimitados MEX·EUA·CAN'], [ic.lib, 'Sin plazos<br>forzosos'], [ic.gb, '1 GB extra por<br>7 días al activar']];
+  h += '<div style="margin:10px 26px 0;background:#FFFFFF;border:1px solid #ECECEC;border-radius:12px;padding:12px 14px;display:grid;grid-template-columns:repeat(3,1fr);gap:8px">';
+  items.forEach(function(it){
+    h += '<div style="display:flex;align-items:center;gap:8px"><span style="width:32px;height:32px;border-radius:50%;background:#0091C2;display:flex;align-items:center;justify-content:center;flex-shrink:0">' + it[0] + '</span>'
+      + '<span style="font-size:10px;color:#1D1D1F;line-height:1.3">' + it[1] + '</span></div>';
+  });
+  h += '</div>';
+  h += _flyerFooter('', true) + '</div>';
+  return h;
+}
+
+async function svEnviarImagen(){
+  if(_svGenerando) return;   // doble toque: una sola imagen
+  const c = svCalcHoy();
+  if(!c) return;
+  _svGenerando = true;
+  try{
+    try{ await loadVendors(); }catch(e){ alert(e.message); return; }
+    _svUltima = { c: c, cliente: svState.cliente };
+    _flyerModo = 'servicio';
+    svCerrar();
+    const cargando = document.getElementById('flyer-preview-loading');
+    const cont = document.getElementById('flyer-preview-container');
+    const btn = document.getElementById('flyer-share-btn');
+    cargando.innerHTML = '<div>Generando imagen...</div>';
+    cargando.style.display = 'block';
+    cont.innerHTML = '';
+    btn.disabled = true;
+    lastGeneratedBlob = null;
+    document.getElementById('flyer-preview-overlay').classList.add('show');
+    const render = document.getElementById('cot-flyer-render');
+    render.innerHTML = svFlyerHTML(c, svState.cliente);
+    await Promise.all(Array.from(render.querySelectorAll('img')).map(function(img){
+      if(img.complete) return Promise.resolve();
+      return new Promise(function(res){ img.onload = res; img.onerror = res; setTimeout(res, 2000); });
+    }));
+    const canvas = await html2canvas(render.querySelector('.flyer-v3'), { scale: 2, backgroundColor: '#FAFAF8', logging: false, useCORS: true, allowTaint: true, width: 540, windowWidth: 540 });
+    const vista = document.createElement('img');
+    vista.src = canvas.toDataURL('image/png');
+    vista.style.cssText = 'max-width:100%;border-radius:18px;box-shadow:0 10px 30px rgba(0,0,0,0.15)';
+    cont.appendChild(vista);
+    cargando.style.display = 'none';
+    canvas.toBlob(function(blob){ lastGeneratedBlob = blob; btn.disabled = false; }, 'image/png');
+  }catch(e){
+    console.error('[servicio] imagen:', e);
+    const c2 = document.getElementById('flyer-preview-loading');
+    if(c2) c2.innerHTML = '<div style="color:var(--ios-red)">Error generando imagen: ' + ((e && e.message) || 'desconocido') + '</div>';
+  }finally{
+    _svGenerando = false;
+  }
+}
+
+// Compartir la imagen de servicio (shareFlyerImage la manda aquí). Se registra antes
+// del selector de compartir; si el asesor cancela, se revierte con el MISMO id.
+async function svCompartirImagen(){
+  if(!lastGeneratedBlob || !_svUltima){ alert('Imagen no lista'); return; }
+  const c = _svUltima.c;
+  const nombre = 'cotizacion-servicio-primemx-' + Date.now() + '.png';
+  const file = new File([lastGeneratedBlob], nombre, { type: 'image/png' });
+  const payload = svPayload('imagen', c);
+  const opc = { payload: payload, clave: svClave(c) };
+  let registrada = false;
+  if(navigator.canShare && navigator.canShare({ files: [file] })){
+    registrada = true;
+    registrarCotizacion('imagen', opc).catch(function(e){ console.warn('[servicio imagen] registro:', e); });
+    try{
+      await navigator.share({ files: [file], title: 'Cotización Prime MX', text: 'Cotización ' + c.plan.nombre });
+      closeFlyerPreview();
+      return;
+    }catch(e){
+      if(e && e.name === 'AbortError'){
+        if(payload) revertirCotizacionEncolada(payload.id);
+        return;
+      }
+    }
+  }
+  // Sin share del sistema (escritorio) o falló: se descarga.
+  const url = URL.createObjectURL(lastGeneratedBlob);
+  const a = document.createElement('a');
+  a.href = url; a.download = nombre;
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  setTimeout(function(){ URL.revokeObjectURL(url); }, 1000);
+  if(!registrada) registrarCotizacion('imagen', opc).catch(function(e){ console.warn('[servicio imagen] registro:', e); });
+  closeFlyerPreview();
+  alert('📥 Imagen descargada\n\nAdjúntala al WhatsApp del cliente.');
 }
 
 if('serviceWorker' in navigator){
@@ -14829,7 +14906,7 @@ function aplicarActualizacionSiSegura(origen){
   
   // ¿Hay algún modal/overlay abierto? Si sí, no es momento seguro.
   // cot-overlay / asesor-overlay / flyer-preview-overlay usan la clase 'show'.
-  const overlaysShow = ['cot-overlay','asesor-overlay','flyer-preview-overlay'];
+  const overlaysShow = ['cot-overlay','sv-overlay','asesor-overlay','flyer-preview-overlay'];   // [v1.73.33] + servicio
   for(let i=0;i<overlaysShow.length;i++){
     const el = document.getElementById(overlaysShow[i]);
     if(el && el.classList.contains('show')){
@@ -15687,6 +15764,7 @@ function _precalListaHTML(){
 // [selector, clave, sección, etiqueta]. Gana la primera que coincide con el clic.
 var USO_ZONAS = [
   ['[onclick^="abrirPlatSheet"]', 'ini_catalogo', 'Inicio', 'Catálogo'],
+  ['[onclick="elegirPlataforma(\'servicio\')"]', 'ini_servicio', 'Inicio', 'Cotización de servicio'],
   ['.hv3-camp-card', 'ini_campana', 'Inicio', 'Campaña'],
   ['#momento-cards .hv3-tab', 'ini_mom_tab', 'Inicio', 'Equipos del momento · pestaña de plan'],
   ['#momento-cards .hv3-mcard', 'ini_mom_eq', 'Inicio', 'Equipos del momento · equipo'],
@@ -15745,6 +15823,11 @@ var USO_ZONAS = [
   ['[onclick^="cotSendImage"]', 'cot_imagen', 'Cotización', 'Generar imagen'],
   ['[onclick^="shareFlyerImage"]', 'cot_compartir', 'Cotización', 'Compartir imagen'],
   ['[onclick^="generateSpecsPDF"]', 'cot_pdf', 'Cotización', 'PDF de especificaciones'],
+  ['[onclick^="svElegirPlan"]', 'sv_plan', 'Servicio', 'Elegir plan'],
+  ['#sv-port', 'sv_port', 'Servicio', 'Portabilidad'],
+  ['#sv-control', 'sv_control', 'Servicio', 'Control'],
+  ['[onclick^="svEnviarTexto"]', 'sv_texto', 'Servicio', 'Enviar por texto'],
+  ['[onclick^="svEnviarImagen"]', 'sv_imagen', 'Servicio', 'Generar imagen'],
   ['[onclick^="setTopCommPlan"]', 'top_plan', 'Top comisiones', 'Cambiar plan'],
   ['[onclick^="descSetPlan"], [onclick^="descSetPlazo"]', 'desc_filtro', 'Descuentos', 'Cambiar plan o plazo'],
   ['#s-calc input', 'calc_monto', 'Calculadora', 'Escribir presupuesto'],

@@ -1,5 +1,5 @@
 // [v1.73.0] Pruebas en navegador (Playwright, Chromium preinstalado).
-// Uso: node tests/navegador.js <inicio|reco|hoja|ficha|puntos|precal|platino|uso|rediseno|inventario|actualizacion>
+// Uso: node tests/navegador.js <inicio|reco|hoja|ficha|puntos|precal|platino|uso|rediseno|inventario|actualizacion|servicio|dashboard>
 // Sirve el repo, entra con una sesión falsa, sin service worker ni red externa,
 // y deja capturas en /tmp/v173 para revisarlas a ojo.
 'use strict';
@@ -1110,9 +1110,247 @@ async function actualizacion(nav) {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
+// [v1.73.33] Cotización de servicio AT&T Lite desde "Escoge la plataforma".
+async function servicio(nav, base) {
+  for (const tema of ['light', 'dark']) {
+    const { ctx, p } = await abrir(nav, base, { tema, acceptDownloads: true });
+    await p.clock.setFixedTime(new Date('2026-11-29T12:00:00-06:00'));
+    const txt = (sel) => p.evaluate((s) => { const e = document.querySelector(s); return e ? e.textContent.replace(/\s+/g, ' ').trim() : null; }, sel);
+    await p.evaluate(() => abrirPlatSheet()); await p.waitForTimeout(400);
+    const opciones = await p.evaluate(() => [...document.querySelectorAll('#hv2-platsheet .hv2-sheet-opt-name')].map((x) => x.textContent.trim()));
+    chk(tema + ': la hoja trae iPhone, Android y Servicio', opciones.join() === 'iPhone,Android,Servicio', opciones);
+    if (tema === 'light') await p.screenshot({ path: OUT + '/sv-plataforma.png' });
+    await p.locator('[onclick="elegirPlataforma(\'servicio\')"]').click(); await p.waitForTimeout(500);
+    chk(tema + ': abre el modal de servicio y cierra la hoja', await p.evaluate(() => document.getElementById('sv-overlay').classList.contains('show') && !document.getElementById('hv2-platsheet').classList.contains('open')));
+    chk(tema + ': seis planes Lite', (await p.locator('#sv-planes .sv-pl').count()) === 6);
+    const vacio = await p.evaluate(() => ({ pago: document.getElementById('sv-pago').offsetParent === null, res: document.getElementById('sv-resumen').offsetParent === null,
+      btn: [...document.querySelectorAll('#sv-overlay .ct-acciones .cot-btn')].every((b) => b.disabled) }));
+    chk(tema + ': sin plan solo se ven los planes y no se puede enviar', vacio.pago && vacio.res && vacio.btn, vacio);
+    await p.locator('#sv-planes .sv-pl', { hasText: 'Lite 2' }).click(); await p.waitForTimeout(200);
+    chk(tema + ': Lite 2 sin portabilidad, $449', (await txt('#sv-resumen .ct-total:nth-child(2) b')) === '$449');
+    chk(tema + ': Control $50 sin portabilidad', (await txt('#sv-control-desc')) === '$50/mes');
+    chk(tema + ': portabilidad 20% x 6 meses', (await txt('#sv-port-desc')) === '20% x 6 meses');
+    await p.locator('#sv-port').click(); await p.waitForTimeout(200);
+    const con = await p.evaluate(() => ({ port: document.getElementById('sv-port').classList.contains('on'), ctl: document.getElementById('sv-control').classList.contains('on'),
+      d: document.getElementById('sv-control-desc').textContent, m: document.querySelector('#sv-resumen .ct-total:nth-child(2) b').textContent,
+      nota: (document.querySelector('#sv-resumen .ct-port-nota') || {}).textContent, vig: (document.querySelector('#sv-resumen .sv-vig') || {}).textContent }));
+    chk(tema + ': con portabilidad $360 y el Control se prende sin costo', con.port && con.ctl && con.d === 'Sin costo 12 meses' && con.m === '$360', con);
+    chk(tema + ': después de 6 meses $449', con.nota === 'Descuento por 6 meses, después: $449/mes', con.nota);
+    chk(tema + ': vigencia al 31 dic 2026', con.vig === 'Promociones vigentes al 31 dic 2026', con.vig);
+    await p.locator('#sv-rentas .cot-pill[data-n="2"]').click(); await p.waitForTimeout(150);
+    chk(tema + ': 2 rentas en garantía = $898', (await txt('#sv-resumen .ct-total:first-child b')) === '$898');
+    await p.locator('#sv-cliente').fill('Laura Martínez');
+    // La palomita verde sale de la esquina a propósito (igual que en el modal de equipo).
+    const sinCheck = await p.addStyleTag({ content: '#sv-overlay .ct-check{display:none!important}' });
+    const d1 = await desbordes(p, '#sv-overlay .cot-modal');
+    await sinCheck.evaluate((el) => el.remove());
+    chk(tema + ': nada se sale del modal', d1.length === 0, d1);
+    await p.evaluate(() => { const b = document.querySelector('#sv-overlay .cot-body'); b.scrollTop = 0; });
+    await p.screenshot({ path: OUT + '/sv-modal-' + tema + '.png' });
+    // AT&T Lite: Control incluido y no se puede apagar
+    await p.locator('#sv-planes .sv-pl', { hasText: /^Lite4 GB/ }).click(); await p.waitForTimeout(150);
+    await p.locator('#sv-control').click(); await p.waitForTimeout(150);
+    const base0 = await p.evaluate(() => ({ on: document.getElementById('sv-control').classList.contains('on'), d: document.getElementById('sv-control-desc').textContent,
+      inc: document.querySelector('#sv-resumen .sv-incluye').textContent }));
+    chk(tema + ': AT&T Lite trae el Control incluido (no se apaga)', base0.on && base0.d === 'Incluido', base0);
+    chk(tema + ': AT&T Lite: 3 redes y sin TikTok', /3 redes sociales ilimitadas/.test(base0.inc) && !/TikTok/.test(base0.inc), base0.inc);
+    if (tema === 'light') {
+      // Imagen: se genera, se descarga en escritorio y se registra UNA vez como servicio
+      await p.locator('#sv-planes .sv-pl', { hasText: 'Lite 2' }).click(); await p.waitForTimeout(150);
+      await p.evaluate(() => {
+        window.__regs = [];
+        const orig = window.registrarCotizacion;
+        window.registrarCotizacion = function (canal, opc) { window.__regs.push({ canal, p: opc && opc.payload }); return orig.apply(this, arguments); };
+      });
+      await p.locator('#sv-overlay [onclick="svEnviarImagen()"]').click();
+      await p.waitForSelector('#flyer-preview-container img', { timeout: 20000 });
+      await p.waitForTimeout(400);
+      chk('imagen: cierra el modal y abre la vista previa', await p.evaluate(() => !document.getElementById('sv-overlay').classList.contains('show') && document.getElementById('flyer-preview-overlay').classList.contains('show')));
+      chk('imagen: 1080 px de ancho', (await p.evaluate(() => document.querySelector('#flyer-preview-container img').naturalWidth)) === 1080);
+      const fl = await p.evaluate(() => { const r = document.getElementById('cot-flyer-render'); return { t: r.textContent.replace(/\s+/g, ' '), iconos: r.querySelectorAll('.flyer-v3 span[style*="width:24px"]').length }; });
+      chk('imagen: plan, montos y portabilidad', /AT&T Lite 2/.test(fl.t) && /\$449\/mes/.test(fl.t) && /\$360 los primeros 6 meses/.test(fl.t) && /Sin costo/.test(fl.t) && /Laura Martínez/.test(fl.t), fl.t.slice(0, 300));
+      chk('imagen: 14 redes (13 del catálogo Lite + TikTok)', fl.iconos === 14, fl.iconos);
+      chk('imagen: sin texto de equipo ni de vigencia', !/Precio del equipo|Durante \d+ meses|vigente/i.test(fl.t), fl.t.slice(0, 300));
+      const src = await p.evaluate(() => document.querySelector('#flyer-preview-container img').src);
+      fs.writeFileSync(OUT + '/sv-imagen.png', Buffer.from(src.split(',')[1], 'base64'));
+      const [descarga] = await Promise.all([p.waitForEvent('download', { timeout: 10000 }), p.locator('#flyer-share-btn').click()]);
+      chk('imagen: sin share del sistema se descarga', /^cotizacion-servicio-primemx-\d+\.png$/.test(descarga.suggestedFilename()), descarga.suggestedFilename());
+      await p.waitForTimeout(500);
+      const regs = await p.evaluate(() => window.__regs.map((r) => ({ canal: r.canal, tipo: r.p && r.p.tipoCotizacion, plan: r.p && r.p.plan, op: r.p && r.p.tipoOperacion, eq: r.p && ('equipoId' in r.p) })));
+      chk('imagen: se registra una vez, como servicio pospago', regs.length === 1 && regs[0].canal === 'imagen' && regs[0].tipo === 'SERVICIO' && regs[0].plan === 'AT&T Lite 2' && regs[0].op === 'POSPAGO' && !regs[0].eq, regs);
+      chk('imagen: al cerrar, la vista previa vuelve al modo de equipo', (await p.evaluate(() => _flyerModo)) === 'cot');
+      // Texto: se arma el mensaje y se manda con el id del registro
+      await p.evaluate(() => { window.__txt = null; window.enviarCotizacionTexto = function (msg, id) { window.__txt = { msg, id }; }; });
+      await p.evaluate(() => elegirPlataforma('servicio')); await p.waitForTimeout(300);
+      chk('al reabrir, empieza sin plan', (await p.locator('#sv-planes .sv-pl.on').count()) === 0);
+      await p.locator('#sv-planes .sv-pl', { hasText: 'Lite 1' }).click();
+      await p.locator('#sv-overlay [onclick="svEnviarTexto()"]').click();
+      await p.waitForFunction(() => window.__txt, null, { timeout: 9000 });
+      const tx = await p.evaluate(() => window.__txt);
+      chk('texto: trae el plan y se manda con el id del servicio', /\*Plan AT&T Lite 1\*/.test(tx.msg) && /^DC499W_SERVICIO_lite1_/.test(tx.id || ''), tx);
+      chk('texto: cierra el modal', await p.evaluate(() => !document.getElementById('sv-overlay').classList.contains('show')));
+      // Atrás del teléfono cierra el modal
+      await p.evaluate(() => elegirPlataforma('servicio')); await p.waitForTimeout(300);
+      await p.evaluate(() => history.back()); await p.waitForTimeout(500);
+      chk('atrás cierra el modal de servicio', await p.evaluate(() => !document.getElementById('sv-overlay').classList.contains('show')));
+      // El modal de equipo sigue igual
+      await p.evaluate(() => { showFicha('opreno16'); selectPlan('Plata'); }); await p.waitForTimeout(400);
+      await p.evaluate(() => openCotModal()); await p.waitForTimeout(400);
+      chk('el modal de equipo sigue igual', (await txt('#cot-overlay .cot-title')) === 'Personaliza tu cotización' && (await p.locator('#cot-overlay #cot-tipo-pospago').count()) === 1);
+      await p.evaluate(() => cotClose());
+    }
+    chk(tema + ': sin errores de página (servicio)', p.errores.length === 0, p.errores);
+    await ctx.close();
+  }
+}
+
+// [v1.73.33] Dashboard con la piel actual. Los resúmenes de Firestore se sustituyen por
+// un consolidado de mentiras con el mismo formato (tiendas, asesores, equipos, planes,
+// servicio, pospago/renovación y horas).
+const DASH_TI = ['PRM TDA LEON CENTRO', 'PRM TDA PLAZA NOGAL LEON', 'PRM TDA LAGOS', 'PRM TDA SILAO', 'PRM TDA LEON ALTACIA', 'PRM PLAZA FRAGARIA'];
+async function dashPreparar(p) {
+  await p.clock.setFixedTime(new Date('2026-11-29T12:00:00-06:00'));
+  await p.evaluate((TI) => {
+    const k = (s) => String(s || '').replace(/[\/\.\[\]\$#\*~`]/g, '_').replace(/\s+/g, '_');
+    window.revalidarAccesoSesion = () => Promise.resolve();
+    window.leerAsesoresDeTerritorio = async () => [{ attuid: 'ZZ999Z', nombre: 'PEDRO SIN COTIZAR', tienda: TI[2], region: 'BAJIO' }];
+    window.leerRegionales = async () => [{ attuid: 'RG1', nombre: 'REGIONAL UNO', region: 'BAJIO', tiendas: TI.slice(0, 3) }, { attuid: 'RG2', nombre: 'REGIONAL DOS', region: 'BAJIO', tiendas: ['PRM TDA OTRA'] }];
+    window.leerResumenes = async (dias) => {
+      const cnt = [62, 48, 41, 33, 27, 19];
+      const c = { total: 0, region: {}, tienda: {}, tiendaRegion: { BAJIO: {}, CENTRO: { PRM_TDA_MX: 10 } }, asesor: {}, asesorMeta: {}, asesorTienda: {}, equipo: {}, equipoMeta: {}, plan: {},
+        equipoTienda: {}, planTienda: {}, porDia: {}, porDowHora: {}, porTiendaHora: {}, conPortabilidad: 0, conSeguro: 0, conControl: 0, conAccesorios: 0,
+        portabilidadTienda: {}, seguroTienda: {}, controlTienda: {}, accesoriosTienda: {}, accesoriosTop: {}, accesoriosMeta: {}, accesoriosTopTienda: {},
+        tipoPospago: 0, tipoRenovacion: 0, tipoOpRegion: {}, tipoOpTienda: {}, servicio: 0, servicioTienda: {} };
+      TI.forEach((t, i) => {
+        const kt = k(t), n = cnt[i];
+        c.tienda[kt] = n; c.tiendaRegion.BAJIO[kt] = n; c.total += n;
+        c.asesorTienda[kt] = { ['A' + i]: n - 3, ['B' + i]: 3 };
+        c.asesor['A' + i] = n - 3; c.asesor['B' + i] = 3;
+        c.asesorMeta['A' + i] = { nombre: 'ASESOR ' + i + ' CON UN NOMBRE MUY LARGO PARA PROBAR', tienda: t, region: 'BAJIO' };
+        c.asesorMeta['B' + i] = { nombre: 'APOYO ' + i, tienda: t, region: 'BAJIO' };
+        c.equipoTienda[kt] = { opreno16: Math.round(n / 3), ip17: Math.round(n / 4), xrn17sp: 2 };
+        c.planTienda[kt] = { Plata: Math.round(n / 3), Oro: Math.round(n / 4), 'AT&T_Lite_2': 2, Black: 1 };
+        c.servicioTienda[kt] = 2; c.servicio += 2;
+        c.portabilidadTienda[kt] = Math.round(n / 4); c.seguroTienda[kt] = Math.round(n / 6); c.controlTienda[kt] = 1; c.accesoriosTienda[kt] = 1;
+        c.tipoOpTienda[kt] = { POSPAGO: Math.round(n * 0.6), RENOVACION: n - Math.round(n * 0.6) };
+        c.porTiendaHora[kt] = { 10: 1, 12: 3, 14: 6, 15: 8, 16: 7, 18: 4, 21: 1 };
+        c.accesoriosTopTienda[kt] = { SKU1: 1 };
+      });
+      c.region.BAJIO = c.total; c.region.CENTRO = 10; c.total += 10;
+      Object.values(c.equipoTienda).forEach((m) => Object.keys(m).forEach((e) => { c.equipo[e] = (c.equipo[e] || 0) + m[e]; }));
+      Object.values(c.planTienda).forEach((m) => Object.keys(m).forEach((e) => { c.plan[e] = (c.plan[e] || 0) + m[e]; }));
+      c.equipoMeta = { opreno16: { nombre: 'Oppo Reno 16' }, ip17: { nombre: 'iPhone 17' }, xrn17sp: { nombre: 'Redmi' } };
+      c.accesoriosTop = { SKU1: 6 }; c.accesoriosMeta = { SKU1: { nombre: 'Funda transparente' } };
+      dias.forEach((d, i) => { c.porDia[d] = { total: 20 + i * 3, asesoresActivos: 5 + (i % 3) }; });
+      for (let dow = 0; dow < 7; dow++) { c.porDowHora[dow] = {}; for (let h = 0; h < 24; h++) c.porDowHora[dow][h] = 0; }
+      return c;
+    };
+  }, DASH_TI);
+}
+async function dashboard(nav, base) {
+  const roles = [
+    ['regional', { rol: 'regional', tiendasAsignadas: DASH_TI }],
+    ['director', { rol: 'director', tiendasAsignadas: [], region: 'BAJIO' }],
+    ['director_nacional', { rol: 'director_nacional', tiendasAsignadas: [] }],
+    ['gerente', { rol: 'gerente', tiendasAsignadas: [], tienda: DASH_TI[0] }],
+    ['asesor', { rol: 'asesor', tiendasAsignadas: [], tienda: DASH_TI[0] }],
+  ];
+  for (const [nombre, extra] of roles) {
+    for (const tema of (nombre === 'regional' ? ['light', 'dark'] : ['light'])) {
+      const { ctx, p } = await abrir(nav, base, { tema, ses: Object.assign({}, SES, extra) });
+      await dashPreparar(p);
+      await p.evaluate(() => abrirDashboardConSesionActual());
+      await p.waitForSelector('#dash-body .db-kpis', { timeout: 8000 });
+      await p.waitForTimeout(300);
+      const pre = nombre + (tema === 'dark' ? ' oscuro' : '') + ': ';
+      const t = await p.evaluate(() => ({ titulo: document.getElementById('dash-screen-title').textContent, sub: document.getElementById('dash-screen-sub').textContent,
+        chips: [...document.querySelectorAll('#dash-per .db-chip')].map((b) => b.textContent), on: (document.querySelector('#dash-per .db-chip.on') || {}).textContent }));
+      chk(pre + 'título y chips de período', t.titulo === (nombre === 'asesor' ? 'Mi actividad' : 'Dashboard') && t.chips.length === 8 && t.on === 'Esta semana', t);
+      const subEsperado = { regional: 'Regional · 6 tiendas · 23 al 29 nov', director: 'Director · 23 al 29 nov', director_nacional: 'Dirección Nacional · 23 al 29 nov',
+        gerente: 'Gerente · LEON CENTRO · 23 al 29 nov', asesor: 'LEON CENTRO · 23 al 29 nov' }[nombre];
+      chk(pre + 'subtítulo', t.sub === subEsperado, t.sub);
+      const d = await desbordes(p, '#dash-overlay');
+      chk(pre + 'nada se sale de la pantalla', d.length === 0, d);
+      if (nombre === 'regional') {
+        const v = await p.evaluate(() => {
+          const cards = [...document.querySelectorAll('#dash-body .db-card')];
+          const card = (h) => cards.find((c) => (c.querySelector('h2') || {}).textContent === h);
+          const cot = card('Cotizaciones');
+          return { kpi: document.querySelector('#dash-body .db-kpi b').textContent, spark: !!document.querySelector('#dash-body .db-kpi svg'),
+            cot: cot ? cot.textContent.replace(/\s+/g, ' ') : '', tiles: document.querySelectorAll('#dash-body .db-tile').length,
+            tiendas: card('Top tiendas').querySelectorAll('.db-fila').length, mas: (card('Top tiendas').querySelector('.db-mas') || {}).textContent,
+            asesInact: card('Top asesores').querySelector('.db-cab small').textContent,
+            fotos: card('Top equipos').querySelectorAll('.db-fila .f img').length, planes: [...card('Top planes').querySelectorAll('.n b')].map((b) => b.textContent),
+            horas: document.querySelectorAll('#dash-body .db-horas > div').length, pico: (document.querySelector('#dash-body .db-horas i.pico') ? 1 : 0),
+            nota: [...document.querySelectorAll('#dash-body .db-nota')].map((n) => n.textContent).join('|'), regiones: !!card('Top regiones') };
+        });
+        chk(pre + 'KPI 230 con tendencia', v.kpi === '230' && v.spark, v);
+        chk(pre + 'Cotizaciones: con equipo 218 y servicio 12; pospago y renovación', /Con equipo 218 · 95%/.test(v.cot) && /Servicio 12 · 5%/.test(v.cot) && /Pospago 138/.test(v.cot) && /Renovación 92/.test(v.cot), v.cot);
+        chk(pre + 'cuatro servicios adicionales', v.tiles === 4, v.tiles);
+        chk(pre + 'Top tiendas: 5 y "Ver las 6"', v.tiendas === 5 && v.mas === 'Ver las 6', v);
+        chk(pre + 'asesores sin actividad contados', /1 sin actividad/.test(v.asesInact), v.asesInact);
+        chk(pre + 'Top equipos con foto', v.fotos >= 2, v.fotos);
+        chk(pre + 'Top planes trae AT&T Lite 2', v.planes.includes('AT&T Lite 2'), v.planes);
+        chk(pre + 'actividad por hora en columnas con pico', v.horas === 12 && v.pico === 1 && /Hora pico 15:00 · 48 cotizaciones/.test(v.nota), v);
+        chk(pre + 'el regional no ve Top regiones', !v.regiones);
+        await p.evaluate(() => { document.getElementById('dash-body').scrollTop = 0; });
+        await p.screenshot({ path: OUT + '/dash-' + tema + '.png' });
+        if (tema === 'light') {
+          const suelta = await p.addStyleTag({ content: '.screen{display:none!important}html,body{height:auto!important;overflow:visible!important}#dash-overlay{position:absolute!important;bottom:auto!important;height:auto!important}#dash-overlay .dash-screen{height:auto!important}#dash-overlay .dash-body{overflow:visible!important;flex:none!important}.ai-bubble{display:none!important}' });
+          await p.waitForTimeout(200);
+          await p.screenshot({ path: OUT + '/dash-completo.png', fullPage: true });
+          await suelta.evaluate((el) => el.remove());
+          await p.locator('#dash-body .db-mas', { hasText: 'Ver las 6' }).click(); await p.waitForTimeout(400);
+          chk(pre + 'ver todas: 6 tiendas y "Ver menos"', await p.evaluate(() => { const c = [...document.querySelectorAll('#dash-body .db-card')].find((x) => x.querySelector('h2').textContent === 'Top tiendas'); return c.querySelectorAll('.db-fila').length === 6 && c.querySelector('.db-mas').textContent === 'Ver menos'; }));
+          const lagos = p.locator('#dash-body button.db-fila', { hasText: 'LAGOS' }).first();
+          await lagos.evaluate((el) => el.scrollIntoView({ block: 'center' })); await lagos.click(); await p.waitForTimeout(400);
+          chk(pre + 'tocar una tienda la filtra', await p.evaluate(() => dashState.tiendaFiltro === 'PRM_TDA_LAGOS' && /Tienda: PRM TDA LAGOS/.test(document.getElementById('dash-filter-chips').textContent)));
+          await p.locator('#dash-per .db-chip', { hasText: 'Hoy' }).click(); await p.waitForTimeout(400);
+          chk(pre + 'chip Hoy: cambia el período y el subtítulo', await p.evaluate(() => document.getElementById('dash-period').value === 'hoy' && dashState.periodo === 'hoy' && /· 29 nov$/.test(document.getElementById('dash-screen-sub').textContent)));
+          await p.evaluate(() => openAlertsModal()); await p.waitForTimeout(200);
+          chk(pre + 'la campana sigue abriendo alertas', await p.evaluate(() => document.getElementById('alerts-modal').classList.contains('alerts-modal-open')));
+          await p.evaluate(() => closeAlertsModal());
+          await p.evaluate(() => showAsesorDetail('A0', 59)); await p.waitForTimeout(200);
+          chk(pre + 'detalle de asesor sigue abriendo', await p.evaluate(() => !!document.getElementById('ad-overlay-dyn')));
+          await p.evaluate(() => document.getElementById('ad-overlay-dyn').remove());
+        }
+      } else if (nombre === 'director_nacional') {
+        const n = await p.locator('#dash-body .db-card h2', { hasText: 'Top regiones' }).count();
+        chk(pre + 've Top regiones y la tarjeta Cotizaciones', n === 1 && (await p.locator('#dash-body .db-card h2', { hasText: 'Cotizaciones' }).count()) === 1);
+        const bajio = p.locator('#dash-body button.db-fila', { hasText: 'BAJIO' }).first();
+        await bajio.evaluate((el) => el.scrollIntoView({ block: 'center' })); await bajio.click(); await p.waitForTimeout(500);
+        chk(pre + 'tocar una región la filtra', await p.evaluate(() => dashState.regionFiltro === 'BAJIO' && document.getElementById('dash-region').value === 'BAJIO'));
+        chk(pre + 've Top regionales con el inactivo', await p.evaluate(() => { const c = [...document.querySelectorAll('#dash-body .db-card')].find((x) => x.querySelector('h2').textContent === 'Top regionales'); return !!c && /Sin actividad/.test(c.textContent); }));
+      } else if (nombre === 'director') {
+        chk(pre + 'selector de región visible en su región', await p.evaluate(() => getComputedStyle(document.getElementById('dash-region-row')).display !== 'none' && document.getElementById('dash-region').value === 'BAJIO'));
+      } else if (nombre === 'gerente') {
+        chk(pre + 'sin tarjeta de Cotizaciones (como antes)', (await p.locator('#dash-body .db-card h2', { hasText: /^Cotizaciones$/ }).count()) === 0);
+      } else if (nombre === 'asesor') {
+        const a = await p.evaluate(() => [...document.querySelectorAll('#dash-body .db-kpi b')].map((b) => b.textContent));
+        chk(pre + 'mis cotizaciones y las de la tienda', a.length === 2 && a[1] === '62', a);
+      }
+      chk(pre + 'sin errores de página', p.errores.length === 0, p.errores);
+      await ctx.close();
+    }
+  }
+  // Escritorio: equipos y planes lado a lado, nada se sale
+  const { ctx, p } = await abrir(nav, base, { ancho: 1280, alto: 900, ses: Object.assign({}, SES, { rol: 'regional', tiendasAsignadas: DASH_TI }) });
+  await dashPreparar(p);
+  await p.evaluate(() => abrirDashboardConSesionActual());
+  await p.waitForSelector('#dash-body .db-kpis', { timeout: 8000 });
+  await p.waitForTimeout(300);
+  const lado = await p.evaluate(() => { const c = document.querySelectorAll('#dash-body .db-dos > .db-card'); return c.length === 2 && Math.abs(c[0].getBoundingClientRect().top - c[1].getBoundingClientRect().top) < 2; });
+  chk('escritorio: Top equipos y Top planes lado a lado', lado);
+  const d = await desbordes(p, '#dash-overlay');
+  chk('escritorio: nada se sale de la pantalla', d.length === 0, d);
+  await p.screenshot({ path: OUT + '/dash-escritorio.png' });
+  chk('escritorio: sin errores de página', p.errores.length === 0, p.errores);
+  await ctx.close();
+}
+
 (async () => {
   const modo = process.argv[2];
-  const modos = { inicio, reco, hoja, ficha, puntos, precal, platino, uso, rediseno, inventario, actualizacion };
+  const modos = { inicio, reco, hoja, ficha, puntos, precal, platino, uso, rediseno, inventario, actualizacion, servicio, dashboard };
   if (!modos[modo]) { console.error('modo desconocido: ' + modo); process.exit(2); }
   const srv = await servir(RAIZ);
   const base = 'http://127.0.0.1:' + srv.address().port + '/techguide/';
