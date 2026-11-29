@@ -1456,9 +1456,16 @@ function toggleFichaCmp(){
   if(!curFichaId)return;
   if(cmpSet.has(curFichaId))cmpSet.delete(curFichaId);
   else if(cmpSet.size<3)cmpSet.add(curFichaId);
+  _fxCmpBtn(cmpSet.has(curFichaId));
+}
+// [v1.73.32] Botón Comparar de la ficha como pastilla: + sin elegir, ✓ elegido.
+function _fxCmpBtn(on){
   const btn=document.getElementById('f-cmp-btn');
-  btn.textContent=cmpSet.has(curFichaId)?'✓ Comparar':'+ Comparar';
-  btn.classList.toggle('on',cmpSet.has(curFichaId));
+  if(!btn)return;
+  btn.innerHTML=(on?'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>'
+    :'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>')+'Comparar';
+  btn.classList.toggle('on',on);
+  btn.setAttribute('aria-pressed',String(on));
 }
 
 function showFicha(id){
@@ -1471,9 +1478,7 @@ function showFicha(id){
   curFichaId=id;
   document.getElementById('f-title').textContent=d.name;
   document.getElementById('back-f').onclick=()=>show('s-catalog');
-  const btn=document.getElementById('f-cmp-btn');
-  btn.textContent=cmpSet.has(id)?'✓ Comparar':'+ Comparar';
-  btn.classList.toggle('on',cmpSet.has(id));
+  _fxCmpBtn(cmpSet.has(id));
 
   const ytUrl=YT[id]||('https://www.youtube.com/results?search_query='+encodeURIComponent(d.name+' review español'));
   curYtUrl=ytUrl;
@@ -15717,6 +15722,7 @@ var USO_ZONAS = [
   ['[onclick^="goCompare"]', 'cat_comparar', 'Catálogo', 'Ver comparación'],
   ['#inv-btn', 'cat_inv_todos', 'Catálogo', 'Inventario · Todos los modelos'],
   ['#inv-tienda', 'cat_inv_tienda', 'Catálogo', 'Inventario · Cambiar tienda'],
+  ['#hv2-disp-cta', 'ini_disponibilidad', 'Inicio', 'Disponibilidad'],
   ['.plan-chip', 'ficha_plan', 'Ficha', 'Elegir plan'],
   ['.plazo-btn', 'ficha_plazo', 'Ficha', 'Elegir plazo'],
   ['.storage-btn', 'ficha_cap', 'Ficha', 'Capacidad'],
@@ -16007,6 +16013,29 @@ function invClaveTienda(s){
 // [v1.73.28] Nombre para mostrar: también sin "PRM" suelto ("PRM PLAZA FRAGARIA" → "PLAZA
 // FRAGARIA"). Solo para mostrar: para emparejar se sigue usando invClaveTienda.
 function invNombreTienda(s){ return invClaveTienda(s).replace(/^PRM(\s+|$)/, '') || invClaveTienda(s); }
+// [v1.73.32] Disponibilidad: cada equipo del catálogo con piezas, con las tiendas propias
+// aparte del resto de la región, de más a menos piezas. docs: [{org, tienda, porId, colores}].
+function invDisponibilidad(docs, propias, q, cat){
+  var ws = invSinAcentos(q).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean);
+  var esP = {}; (propias || []).forEach(function(o){ esP[o] = 1; });
+  var orden = function(a, b){ return (b.cant - a.cant) || (a.nombre < b.nombre ? -1 : a.nombre > b.nombre ? 1 : 0); };
+  var suma = function(l){ return l.reduce(function(s, f){ return s + f.cant; }, 0); };
+  var out = [];
+  (cat || []).forEach(function(d){
+    var txt = invSinAcentos(d.brand + ' ' + d.name + ' ' + d.storage).toLowerCase();
+    if(!ws.every(function(w){ return txt.indexOf(w) >= 0; })) return;
+    var tus = [], resto = [];
+    (docs || []).forEach(function(x){
+      var n = (x.porId || {})[d.id] || 0;
+      if(!n) return;
+      (esP[x.org] ? tus : resto).push({ org: x.org, nombre: invNombreTienda(x.tienda), cant: n, colores: (x.colores || {})[d.id] || [] });
+    });
+    if(!tus.length && !resto.length) return;
+    tus.sort(orden); resto.sort(orden);
+    out.push({ id: d.id, totTus: suma(tus), totResto: suma(resto), tus: tus, resto: resto });
+  });
+  return out.sort(function(a, b){ return (b.totTus - a.totTus) || (b.totResto - a.totResto); });
+}
 // Tiendas de la hoja: por nombre, y con buscador (todas las palabras, sin acentos).
 function invFiltrarTiendas(lista, q){
   var ws = invSinAcentos(q).toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim().split(' ').filter(Boolean);
@@ -16177,7 +16206,10 @@ function invIdx(){ return _invIdx || (_invIdx = invIndice(CAT.ios.concat(CAT.and
 var INV_REVISAR_MS = 30 * 60 * 1000;
 function invCargar(){
   var yo = _meAttuid();
-  if(invEstado.de !== yo) invEstado = { de: yo, meta: undefined, cargando: null, tiendas: [], org: '', docs: {}, todos: false, leidoTs: 0 };
+  if(invEstado.de !== yo){
+    invEstado = { de: yo, meta: undefined, cargando: null, tiendas: [], org: '', docs: {}, todos: false, leidoTs: 0 };
+    if(typeof dispPintarBoton === 'function') dispPintarBoton();
+  }
   if(invEstado.cargando) return invEstado.cargando;
   if(!yo) return Promise.resolve(null);
   if(invEstado.meta !== undefined && Date.now() - (invEstado.leidoTs || 0) < INV_REVISAR_MS) return Promise.resolve(invEstado.meta);
@@ -16206,9 +16238,83 @@ function invCargar(){
       return invEstado.meta;
     }finally{
       invEstado.cargando = null;
+      if(typeof dispPintarBoton === 'function') dispPintarBoton();
     }
   })();
   return invEstado.cargando;
+}
+// [v1.73.32] DISPONIBILIDAD (regional, director, director nacional y DC499W, con tiendas
+// en el inventario): busca un equipo y ve en qué tiendas hay, las suyas arriba y el resto
+// de la región abajo. Lee todas las tiendas en una sola consulta, una vez por envío.
+var invDisp = { recibido: null, docs: null, cargando: null, error: false };
+var dispAbiertos = {}, dispTodo = {};
+function dispPuede(){ return (_meEsGlobal() || ['regional', 'director'].indexOf(_meRol()) >= 0) && invEstado.tiendas.length > 0; }
+function dispPintarBoton(){ var b = document.getElementById('hv2-disp-cta'); if(b) b.hidden = !dispPuede(); }
+async function dispDocs(){
+  await invCargar();
+  var meta = invEstado.meta;
+  if(!meta) return [];
+  if(invDisp.docs && invDisp.recibido === meta.recibido) return invDisp.docs;
+  if(invDisp.cargando) return invDisp.cargando;
+  invDisp.cargando = (async function(){
+    try{
+      var todos = await invLeerTodos(), idx = invIdx();
+      invDisp.docs = todos.map(function(d){ var e = invEmparejar(d.equipos, idx, INV_ALIAS); return { org: d.org, tienda: d.tienda, porId: e.porId, colores: e.colores }; });
+      invDisp.recibido = meta.recibido; invDisp.error = false;
+    }catch(e){ console.warn('[disponibilidad]', e && e.message); invDisp.error = true; }
+    finally{ invDisp.cargando = null; }
+    return invDisp.docs || [];
+  })();
+  return invDisp.cargando;
+}
+async function dispAbrir(){
+  var ov = document.getElementById('disp-sheet'), q = document.getElementById('disp-busca'), r = document.getElementById('disp-res');
+  if(!ov) return;
+  if(q) q.value = '';
+  dispAbiertos = {}; dispTodo = {};
+  if(r) r.innerHTML = '<div class="inv-vacio">Cargando…</div>';
+  ov.classList.add('open');
+  await dispDocs();
+  dispPintar();
+}
+function dispCerrar(e){
+  if(e && e.target && !(e.target.classList && e.target.classList.contains('hv2-sheet-overlay'))) return;
+  var ov = document.getElementById('disp-sheet');
+  if(ov) ov.classList.remove('open');
+}
+function dispRegion(){
+  var r = String((invEstado.meta && invEstado.meta.region) || '').toUpperCase();
+  var m = { BAJIO: 'Bajío', PACIFICO: 'Pacífico', 'SUR PENINSULA': 'Sur Península' };
+  return m[r] || (r.charAt(0) + r.slice(1).toLowerCase());
+}
+function dispToggle(id){ dispAbiertos[id] = !dispAbiertos[id]; dispPintar(); }
+function dispMas(id){ dispTodo[id] = true; dispPintar(); }
+function dispPintar(){
+  var res = document.getElementById('disp-res'), q = document.getElementById('disp-busca');
+  if(!res) return;
+  var esc = function(t){ return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); };
+  var cat = CAT.ios.concat(CAT.android);
+  var lista = invDisponibilidad(invDisp.docs || [], invEstado.tiendas.map(function(t){ return t.org; }), q ? q.value : '', cat);
+  if(!lista.length){ res.innerHTML = '<div class="inv-vacio">' + (invDisp.error && !invDisp.docs ? 'No se pudo cargar. Revisa tu conexión.' : 'Sin resultados') + '</div>'; return; }
+  var reg = dispRegion(), auto = lista.length <= 2;
+  var fila = function(f){ return '<div class="disp-fila"><b>' + esc(f.nombre) + '</b>' + (f.colores.length ? invColoresHTML(f.colores, 'disp-cols', true) : '<span class="disp-pz">' + invPzas(f.cant) + '</span>') + '</div>'; };
+  res.innerHTML = lista.slice(0, 60).map(function(x){
+    var d = cat.filter(function(e){ return e.id === x.id; })[0] || {};
+    var abierta = auto || !!dispAbiertos[x.id];
+    var resumen = x.totTus ? invPzas(x.totTus) + ' en tus tiendas' + (x.totResto ? ' · ' + x.totResto + ' en ' + reg : '') : invPzas(x.totResto) + ' en ' + reg;
+    var h = '<div class="disp-card' + (abierta ? ' abierta' : '') + '"><button type="button" class="disp-cab" aria-expanded="' + abierta + '" data-id="' + esc(x.id) + '" onclick="dispToggle(this.dataset.id)">'
+      + '<span class="disp-foto">' + imgI(x.id, '') + '</span><span class="disp-txt"><b>' + esc(d.name || '') + '</b><span>' + esc(d.storage || '') + ' · ' + resumen + '</span></span>'
+      + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>';
+    if(abierta){
+      h += '<div class="disp-sec"><div class="disp-sec-t">Tus tiendas</div>' + (x.tus.length ? x.tus.map(fila).join('') : '<div class="disp-nada">Sin piezas</div>') + '</div>';
+      if(x.resto.length){
+        var ver = dispTodo[x.id] ? x.resto : x.resto.slice(0, 5);
+        h += '<div class="disp-sec"><div class="disp-sec-t">Resto de ' + esc(reg) + '</div>' + ver.map(fila).join('')
+          + (ver.length < x.resto.length ? '<button type="button" class="disp-mas" data-id="' + esc(x.id) + '" onclick="dispMas(this.dataset.id)">Ver las ' + x.resto.length + '</button>' : '') + '</div>';
+      }
+    }
+    return h + '</div>';
+  }).join('');
 }
 // Una lectura por tienda en la sesión.
 async function invDoc(org){

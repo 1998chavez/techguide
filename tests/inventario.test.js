@@ -236,3 +236,20 @@ test('inventario: se vuelve a revisar al abrir el catálogo cada 30 min; tiendas
   assert.match(f, /if\(invEstado\.meta && \(!meta \|\| meta\.recibido !== invEstado\.meta\.recibido\)\) invEstado\.docs = \{\};/);
   assert.match(extraerFuncion(APP, 'invAlAbrirCatalogo'), /Date\.now\(\) - \(invEstado\.leidoTs \|\| 0\) >= INV_REVISAR_MS/);
 });
+
+// [v1.73.32] Disponibilidad
+test('disponibilidad: por equipo, las tiendas propias aparte del resto, de más a menos piezas', () => {
+  const docs = [
+    { org: 'A', tienda: 'PRM TDA LEON CENTRO', porId: { opreno16: 2, opa6: 1 }, colores: { opreno16: [{ color: 'Purple', tono: '#8E7CC3', cant: 2 }] } },
+    { org: 'B', tienda: 'PRM PLAZA FRAGARIA', porId: { opreno16: 5 }, colores: {} },
+    { org: 'C', tienda: 'PRM TDA SILAO', porId: { opreno16: 1, opa6: 4 }, colores: {} },
+  ];
+  const r = c.invDisponibilidad(docs, ['A', 'C'], 'reno 16', c.TODOS);
+  assert.deepEqual(plano(r.map((x) => x.id)), ['opreno16'], 'la búsqueda es por palabras: "reno 16" no trae el 16F si no tiene piezas');
+  assert.deepEqual(plano(r[0].tus.map((f) => f.nombre + ':' + f.cant)), ['LEON CENTRO:2', 'SILAO:1']);
+  assert.deepEqual(plano(r[0].resto.map((f) => f.nombre + ':' + f.cant)), ['PLAZA FRAGARIA:5']);
+  assert.equal(r[0].totTus, 3); assert.equal(r[0].totResto, 5);
+  const todos = plano(c.invDisponibilidad(docs, ['A', 'C'], '', c.TODOS).map((x) => x.id));
+  assert.deepEqual(todos, ['opa6', 'opreno16'], 'sin buscar: primero lo que más hay en sus tiendas (A6: 5, Reno 16: 3)');
+  assert.deepEqual(plano(c.invDisponibilidad(docs, ['A'], 'xyz', c.TODOS)), []);
+});

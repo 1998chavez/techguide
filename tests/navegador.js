@@ -916,6 +916,61 @@ async function inventario(nav, base) {
     chk('regional: sin errores de página', p.errores.length === 0, p.errores);
     await ctx.close();
   }
+  // [v1.73.32] Disponibilidad: el regional busca un equipo y ve sus tiendas arriba y el resto de Bajío abajo.
+  for (const tema of ['light', 'dark']) {
+    const reg = Object.assign({}, SES, { name: 'REGIONAL PRUEBA', attuid: 'RG001X', rol: 'regional', tienda: '', sucursal: '', tiendasAsignadas: ['PRM TDA LEON ALTACIA', 'PRM TDA LAGOS'] });
+    const { ctx, p } = await abrir(nav, base, { ses: reg, tema });
+    await invPreparar(p, INV_FX);
+    await p.evaluate(async () => { show('s-home'); await invCargar(); }); await p.waitForTimeout(400);
+    chk(tema + ': regional: botón Disponibilidad en el inicio', await p.evaluate(() => !document.getElementById('hv2-disp-cta').hidden));
+    await p.locator('#hv2-disp-cta').click(); await p.waitForTimeout(600);
+    const d0 = await p.evaluate(() => ({ abierta: document.getElementById('disp-sheet').classList.contains('open'), n: document.querySelectorAll('#disp-res .disp-card').length, lect: window.__lecturas.slice() }));
+    chk(tema + ': abre la hoja con todos los equipos con piezas (una consulta de todas las tiendas)', d0.abierta && d0.n >= 8 && d0.lect.filter((x) => x === '*').length === 1, d0);
+    await p.locator('#disp-busca').fill('a6'); await p.waitForTimeout(200);
+    const d1 = await p.evaluate(() => [...document.querySelectorAll('#disp-res .disp-card')].map((c) => c.querySelector('.disp-txt').textContent));
+    chk(tema + ': buscar "a6": primero lo que hay en sus tiendas', d1.join('|') === 'Oppo A6k256 GB · 3 pzas en tus tiendas|Oppo A6256 GB · 5 pzas en Bajío|Oppo A6T128 GB · 2 pzas en Bajío', d1);
+    await p.locator('#disp-res .disp-cab', { hasText: 'Oppo A6256' }).click(); await p.waitForTimeout(200);
+    const d2 = await p.evaluate(() => { const c = document.querySelector('#disp-res .disp-card.abierta'); return c && [...c.querySelectorAll('.disp-sec')].map((s) => s.textContent); });
+    chk(tema + ': al abrir el A6: sus tiendas sin piezas y el resto de Bajío con colores', d2 && d2[0] === 'Tus tiendasSin piezas' && d2[1] === 'Resto de BajíoLEON CENTROBlack2Blue2Pink1', d2);
+    await p.locator('#disp-busca').fill('reno 16'); await p.waitForTimeout(200);
+    const d3 = await p.evaluate(() => ({ n: document.querySelectorAll('#disp-res .disp-card').length, abiertas: document.querySelectorAll('#disp-res .disp-card.abierta').length }));
+    chk(tema + ': con 1 o 2 resultados se ven abiertos', d3.n >= 1 && d3.n <= 2 && d3.abiertas === d3.n, d3);
+    await p.locator('#disp-busca').fill('altacia lagos xyz'); await p.waitForTimeout(150);
+    chk(tema + ': sin coincidencias: "Sin resultados"', await p.evaluate(() => (document.querySelector('#disp-res .inv-vacio') || {}).textContent === 'Sin resultados'));
+    await p.locator('#disp-busca').fill('a6'); await p.waitForTimeout(150);
+    await p.locator('#disp-res .disp-cab', { hasText: 'Oppo A6k' }).click(); await p.waitForTimeout(200);
+    chk(tema + ': hoja sin desbordes', (await desbordes(p, '#disp-sheet')).length === 0, await desbordes(p, '#disp-sheet'));
+    await p.screenshot({ path: OUT + '/disponibilidad-' + tema + '.png' });
+    await p.mouse.click(195, 30); await p.waitForTimeout(200);
+    chk(tema + ': tocar fuera cierra la hoja', await p.evaluate(() => !document.getElementById('disp-sheet').classList.contains('open')));
+    await p.evaluate(() => dispAbrir()); await p.waitForTimeout(400);
+    chk(tema + ': al volver a abrir no se vuelven a leer las tiendas', await p.evaluate(() => window.__lecturas.filter((x) => x === '*').length === 1));
+    // Sin conexión: lo dice en lugar de "Sin resultados"
+    await p.evaluate(() => { invDisp = { recibido: null, docs: null, cargando: null, error: false }; invLeerTodos = async () => { throw new Error('sin red'); }; dispCerrar(); });
+    await p.evaluate(() => dispAbrir()); await p.waitForTimeout(400);
+    chk(tema + ': si no carga, lo dice', await p.evaluate(() => document.querySelector('#disp-res .inv-vacio').textContent === 'No se pudo cargar. Revisa tu conexión.'));
+    chk(tema + ': sin errores de página (disponibilidad)', p.errores.length === 0, p.errores);
+    await ctx.close();
+  }
+  {
+    const ase = Object.assign({}, SES, { name: 'ASESOR PRUEBA', attuid: 'AP123X', rol: 'asesor', tiendasAsignadas: [], tienda: 'PRM TDA LEON CENTRO', sucursal: 'PRM TDA LEON CENTRO' });
+    const { ctx, p } = await abrir(nav, base, { ses: ase });
+    await invPreparar(p, INV_FX);
+    await p.evaluate(async () => { show('s-home'); await invCargar(); }); await p.waitForTimeout(300);
+    chk('asesor: sin botón Disponibilidad', await p.evaluate(() => document.getElementById('hv2-disp-cta').hidden));
+    // [v1.73.32] Barra de arriba nueva: flecha sola, título a la izquierda, Comparar como pastilla
+    await p.evaluate(() => showCatalog('android')); await p.waitForTimeout(300);
+    const nb = await p.evaluate(() => { const b = document.querySelector('#s-catalog .nav-back'), t = document.getElementById('cat-title');
+      return { texto: b.textContent.trim(), label: b.getAttribute('aria-label'), x: Math.round(t.getBoundingClientRect().left), ancho: Math.round(b.getBoundingClientRect().width) }; });
+    chk('barra de arriba: flecha sola con su etiqueta y el título a la izquierda', nb.texto === '' && nb.label === 'Inicio' && nb.x < 70 && nb.ancho === 44, nb);
+    await p.evaluate(() => showFicha('opreno16')); await p.waitForTimeout(400);
+    const c1 = await p.evaluate(() => { const b = document.getElementById('f-cmp-btn'); return b.textContent + '|' + b.getAttribute('aria-pressed'); });
+    await p.locator('#f-cmp-btn').click(); await p.waitForTimeout(150);
+    const c2 = await p.evaluate(() => { const b = document.getElementById('f-cmp-btn'); return b.textContent + '|' + b.getAttribute('aria-pressed') + '|' + cmpSet.has('opreno16'); });
+    chk('Comparar de la ficha: pastilla que se marca al elegir', c1 === 'Comparar|false' && c2 === 'Comparar|true|true', { c1, c2 });
+    chk('ficha: barra sin desbordes', (await desbordes(p, '#s-ficha .nav')).length === 0, await desbordes(p, '#s-ficha .nav'));
+    await ctx.close();
+  }
   // [v1.73.28] Muchas tiendas (director/Diego): buscador, nombres sin "PRM", sin acentos.
   for (const tema of ['light', 'dark']) {
     const nombres = ['PRM TDA LEON ALTACIA', 'PRM PLAZA FRAGARIA', 'PRM TDA PLAZA NOGAL LEÓN', 'PRM TDA LAGOS', 'PRM TDA SILAO', 'PRM TDA IRAPUATO CENTRO', 'PRM TDA CELAYA GALERIAS', 'PRM TDA SALAMANCA'];
