@@ -1,5 +1,5 @@
 // [v1.73.0] Pruebas en navegador (Playwright, Chromium preinstalado).
-// Uso: node tests/navegador.js <inicio|reco|hoja|ficha|puntos|precal|platino|uso|rediseno|inventario|actualizacion|servicio|dashboard>
+// Uso: node tests/navegador.js <inicio|reco|hoja|ficha|puntos|precal|platino|uso|rediseno|inventario|actualizacion|servicio|dashboard|cancelar>
 // Sirve el repo, entra con una sesión falsa, sin service worker ni red externa,
 // y deja capturas en /tmp/v173 para revisarlas a ojo.
 'use strict';
@@ -1348,9 +1348,63 @@ async function dashboard(nav, base) {
   await ctx.close();
 }
 
+// [v1.73.34] Cancelar compartir revierte la cotización (equipo por texto e imagen, y
+// servicio por imagen): se revierte el MISMO id que se registró y sale de la cola.
+async function cancelar(nav, base) {
+  const { ctx, p } = await abrir(nav, base);
+  await p.evaluate(() => {
+    window.__regs = []; window.__rev = [];
+    const reg = window.registrarCotizacion, rev = window.revertirCotizacionEncolada;
+    window.registrarCotizacion = function (canal, opc) { window.__regs.push(opc && opc.payload ? opc.payload.id : null); return reg.apply(this, arguments); };
+    window.revertirCotizacionEncolada = function (id) { window.__rev.push(id); return rev.apply(this, arguments); };
+    window.__modoShare = 'cancelar';
+    const share = async () => { if (window.__modoShare === 'cancelar') throw new DOMException('cancelado', 'AbortError'); };
+    Object.defineProperty(navigator, 'share', { value: share, configurable: true });
+    Object.defineProperty(navigator, 'canShare', { value: () => true, configurable: true });
+  });
+  const enCola = (id) => p.evaluate((x) => getColaCotizaciones().some((it) => it.id === x), id);
+  // 1) Equipo por texto, cancelado
+  await p.evaluate(() => { showFicha('opreno16'); selectPlan('Plata'); }); await p.waitForTimeout(400);
+  await p.evaluate(() => { openCotModal(); cotSetTipo('POSPAGO'); }); await p.waitForTimeout(300);
+  await p.locator('#cot-overlay button[onclick="cotSend()"]').click();
+  await p.waitForFunction(() => window.__rev.length === 1, null, { timeout: 9000 });
+  let r = await p.evaluate(() => ({ regs: window.__regs.slice(), rev: window.__rev.slice() }));
+  chk('texto cancelado: revierte el id que registró', r.regs.length === 1 && r.regs[0] && r.rev[0] === r.regs[0], r);
+  chk('texto cancelado: sale de la cola', !(await enCola(r.regs[0])));
+  // 2) Equipo por imagen, cancelado
+  await p.evaluate(() => { window.__regs = []; window.__rev = []; openCotModal(); cotSetTipo('POSPAGO'); }); await p.waitForTimeout(300);
+  await p.evaluate(() => cotSendImage());
+  await p.waitForSelector('#flyer-preview-container img', { timeout: 20000 });
+  await p.waitForFunction(() => !document.getElementById('flyer-share-btn').disabled, null, { timeout: 8000 });
+  await p.locator('#flyer-share-btn').click(); await p.waitForTimeout(600);
+  r = await p.evaluate(() => ({ regs: window.__regs.slice(), rev: window.__rev.slice() }));
+  chk('imagen cancelada: revierte el id que registró', r.regs.length === 1 && r.regs[0] && r.rev[0] === r.regs[0], r);
+  chk('imagen cancelada: sale de la cola', !(await enCola(r.regs[0])));
+  chk('imagen cancelada: la vista previa sigue abierta', await p.evaluate(() => document.getElementById('flyer-preview-overlay').classList.contains('show')));
+  // 3) Imagen compartida: se queda contada (en cola, sin red) y no se revierte
+  await p.evaluate(() => { window.__regs = []; window.__rev = []; window.__modoShare = 'ok'; });
+  await p.waitForTimeout(3200);   // fuera de la ventana anti doble toque
+  await p.locator('#flyer-share-btn').click(); await p.waitForTimeout(600);
+  r = await p.evaluate(() => ({ regs: window.__regs.slice(), rev: window.__rev.slice() }));
+  chk('imagen compartida: se registra una vez y no se revierte', r.regs.length === 1 && r.rev.length === 0, r);
+  chk('imagen compartida: queda en la cola para subir', await enCola(r.regs[0]));
+  chk('imagen compartida: cierra la vista previa', await p.evaluate(() => !document.getElementById('flyer-preview-overlay').classList.contains('show')));
+  // 4) Servicio por imagen, cancelado
+  await p.evaluate(() => { window.__regs = []; window.__rev = []; window.__modoShare = 'cancelar'; elegirPlataforma('servicio'); svElegirPlan('lite3'); });
+  await p.evaluate(() => svEnviarImagen());
+  await p.waitForSelector('#flyer-preview-container img', { timeout: 20000 });
+  await p.waitForFunction(() => !document.getElementById('flyer-share-btn').disabled, null, { timeout: 8000 });
+  await p.locator('#flyer-share-btn').click(); await p.waitForTimeout(600);
+  r = await p.evaluate(() => ({ regs: window.__regs.slice(), rev: window.__rev.slice() }));
+  chk('servicio cancelado: revierte el id que registró', r.regs.length === 1 && /_SERVICIO_lite3_/.test(r.regs[0] || '') && r.rev[0] === r.regs[0], r);
+  chk('servicio cancelado: sale de la cola', !(await enCola(r.regs[0])));
+  chk('sin errores de página (cancelar)', p.errores.length === 0, p.errores);
+  await ctx.close();
+}
+
 (async () => {
   const modo = process.argv[2];
-  const modos = { inicio, reco, hoja, ficha, puntos, precal, platino, uso, rediseno, inventario, actualizacion, servicio, dashboard };
+  const modos = { inicio, reco, hoja, ficha, puntos, precal, platino, uso, rediseno, inventario, actualizacion, servicio, dashboard, cancelar };
   if (!modos[modo]) { console.error('modo desconocido: ' + modo); process.exit(2); }
   const srv = await servir(RAIZ);
   const base = 'http://127.0.0.1:' + srv.address().port + '/techguide/';

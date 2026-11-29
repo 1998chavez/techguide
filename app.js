@@ -2855,7 +2855,11 @@ function cotSend(){
   // caída), se abre el share igual — el dato YA está encolado en localStorage
   // y el flush al regresar a la app lo terminará de persistir. Así el envío
   // nunca se queda colgado esperando indefinidamente.
-  const _regProm = registrarCotizacion('texto').catch(function(e){
+  // [v1.73.34] El registro se arma AQUÍ y se usa el mismo id para revertir. Antes el
+  // id se tomaba del último de la cola, pero al persistir bien la cola ya quedaba
+  // vacía: si el asesor cancelaba compartir, la cotización se contaba igual.
+  const _payloadTxt = buildCotizacionPayload('texto');
+  const _regProm = registrarCotizacion('texto', {payload: _payloadTxt}).catch(function(e){
     console.warn('[registrarCotizacion texto] error final:', e);
     return false;
   });
@@ -2866,12 +2870,8 @@ function cotSend(){
     if(resultado === 'timeout'){
       console.warn('[cotSend texto] persistencia lenta — se abre share, la cola completará el registro');
     }
-    // ID de la cotización encolada (para revertir si el asesor cancela el share)
-    let _ultimaCotizacionId = null;
-    try{
-      const _cola = getColaCotizaciones();
-      if(_cola.length > 0) _ultimaCotizacionId = _cola[_cola.length - 1].id;
-    }catch(e){}
+    // ID de la cotización registrada (para revertir si el asesor cancela el share)
+    const _ultimaCotizacionId = _payloadTxt ? _payloadTxt.id : null;
     // Restaurar el botón antes de cerrar el modal
     if(_btnSend && _btnTxtOrig !== null){
       _btnSend.innerHTML = _btnTxtOrig;
@@ -5635,110 +5635,117 @@ async function persistirCotizacion(item, canal){
     }
 
     if(esPrimerRegistro){
-      // Incrementar contadores en /resumenes/{fecha}.
-      // Estrategia: estructura anidada como objetos. Firestore con setDoc + merge
-      // crea el camino completo y los FieldValue.increment() se aplican a las hojas.
-      // Sanitizamos los valores que se usan como nombres de campo (sin puntos, slashes, etc).
-      const k=function(s){return String(s||'').replace(/[\/\.\[\]\$#\*~`]/g,'_').replace(/\s+/g,'_');};
-      const inc=firestoreFns.increment(1);
-      const kReg=k(item.region||'_SIN_REGION');
-      const kTie=k(item.tienda||'_SIN_TIENDA');
-      const kAtt=k(item.attuid);
-      const kEq=k(item.equipoId);
-      const kPl=k(item.plan||'_SIN_PLAN');
-      // [v1.9.14 fix timezone] Usar item.horaLocal (que viene del cliente en zona MX)
-      // en lugar de re-parsear timestamp UTC con getHours().
-      // Fallback: si la cotización viene de una versión vieja sin horaLocal, calcular
-      // con new Date().getHours() pero ya en el navegador del que está leyendo.
-      const horaLocal = (typeof item.horaLocal === 'number')
-        ? item.horaLocal
-        : new Date(item.timestamp).getHours();
-      const update={
-        fecha: item.fecha,
-        total: inc,
-        region: {[kReg]: inc},
-        tienda: {[kTie]: inc},
-        tiendaRegion: {[kReg]: {[kTie]: inc}},
-        asesor: {[kAtt]: inc},
-        asesorMeta: {[kAtt]: {nombre: item.nombre||'', tienda: item.tienda||'', region: item.region||''}},
-        asesorTienda: {[kTie]: {[kAtt]: inc}},
-        plan: {[kPl]: inc},
-        // [v1.8.6] Contadores por tienda → plan
-        // para que regionales/directores vean tops filtrados a su territorio.
-        planTienda: {[kTie]: {[kPl]: inc}},
-        // [v1.9.8] Por hora del día para el heatmap (0-23) — hora LOCAL del cliente
-        porHora: {[String(horaLocal)]: inc},
-        // [v1.9.9] Por tienda → hora del día, para filtrar el heatmap por territorio
-        porTiendaHora: {[kTie]: {[String(horaLocal)]: inc}}
-      };
-      if(item.tipoCotizacion === 'SERVICIO'){
-        // [v1.73.33] Cotización de servicio (AT&T Lite): sin equipo. Su propio
-        // contador, global y por tienda; "con equipo" = total − servicio.
-        update.servicio = inc;
-        update.servicioTienda = {[kTie]: inc};
-      } else {
-        update.equipo = {[kEq]: inc};
-        update.equipoMeta = {[kEq]: {nombre: item.equipoNombre||''}};
-        // [v1.8.6] Por tienda → equipo
-        update.equipoTienda = {[kTie]: {[kEq]: inc}};
-      }
-
-      // [v1.9.21] Contadores de features (portabilidad, seguro, control, accesorios)
-      // Solo se incrementan si el flag estaba activo en la cotización.
-      // Global (todas las tiendas) + por tienda (para filtros del dashboard).
-      if(item.conPortabilidad){
-        update.conPortabilidad = inc;
-        update.portabilidadTienda = {[kTie]: inc};
-      }
-      if(item.conSeguro){
-        update.conSeguro = inc;
-        update.seguroTienda = {[kTie]: inc};
-      }
-      if(item.conControl){
-        update.conControl = inc;
-        update.controlTienda = {[kTie]: inc};
-      }
-      if(item.conAccesorios){
-        update.conAccesorios = inc;
-        update.accesoriosTienda = {[kTie]: inc};
-        // [v1.9.21] Top accesorios — contador por SKU global + por tienda
-        const skus = Array.isArray(item.accesoriosSkus) ? item.accesoriosSkus : [];
-        const nombres = Array.isArray(item.accesoriosNombres) ? item.accesoriosNombres : [];
-        if(skus.length > 0){
-          const topAcc = {};
-          const topAccMeta = {};
-          const topAccPorTienda = {};
-          skus.forEach(function(sku, idx){
-            if(!sku) return;
-            const kSku = k(sku);
-            topAcc[kSku] = inc;
-            // Nombre amigable para mostrar en dashboard
-            if(nombres[idx]){
-              topAccMeta[kSku] = {nombre: nombres[idx]};
-            }
-            // Por tienda
-            if(!topAccPorTienda[kTie]) topAccPorTienda[kTie] = {};
-            topAccPorTienda[kTie][kSku] = inc;
-          });
-          update.accesoriosTop = topAcc;
-          update.accesoriosMeta = topAccMeta;
-          update.accesoriosTopTienda = topAccPorTienda;
-        }
-      }
-      
-      // [v1.10.25] Contador por tipo de operación (POSPAGO / RENOVACION).
-      // Global + por región + por tienda, para que el desglose se pueda ver
-      // en los 3 dashboards (DN: global, director: su región, regional: su zona).
-      if(item.tipoOperacion === 'POSPAGO' || item.tipoOperacion === 'RENOVACION'){
-        const kTipo = item.tipoOperacion; // ya es seguro (sin caracteres raros)
-        update.tipoOp = {[kTipo]: inc};
-        update.tipoOpRegion = {[kReg]: {[kTipo]: inc}};
-        update.tipoOpTienda = {[kTie]: {[kTipo]: inc}};
-      }
-      
-      tx.set(resRef, update, {merge:true});
+      // Incrementar contadores en /resumenes/{fecha}. Firestore con set + merge
+      // crea el camino completo y los increment() se aplican a las hojas.
+      // [v1.73.34] Los arma _resumenCambios (+1), la misma que los resta al revertir.
+      tx.set(resRef, _resumenCambios(item, 1), {merge:true});
     }
   });
+}
+
+// [v1.73.34] Contadores de /resumenes/{fecha} que mueve UNA cotización: n = 1 al
+// registrarla y n = -1 al revertirla (el asesor canceló compartir). Una sola fuente
+// para las dos cosas: lo que se suma es exactamente lo que se resta. Los datos
+// descriptivos (fecha, nombres de asesor, equipo y accesorio) solo van al sumar.
+function _resumenCambios(item, n){
+  // Sanitizamos los valores que se usan como nombres de campo (sin puntos, slashes, etc).
+  const k=function(s){return String(s||'').replace(/[\/\.\[\]\$#\*~`]/g,'_').replace(/\s+/g,'_');};
+  const inc=firestoreFns.increment(n);
+  const sumar = n > 0;
+  const kReg=k(item.region||'_SIN_REGION');
+  const kTie=k(item.tienda||'_SIN_TIENDA');
+  const kAtt=k(item.attuid);
+  const kEq=k(item.equipoId);
+  const kPl=k(item.plan||'_SIN_PLAN');
+  // [v1.9.14 fix timezone] Usar item.horaLocal (que viene del cliente en zona MX)
+  // en lugar de re-parsear timestamp UTC con getHours().
+  // Fallback: si la cotización viene de una versión vieja sin horaLocal, calcular
+  // con new Date().getHours() pero ya en el navegador del que está leyendo.
+  const horaLocal = (typeof item.horaLocal === 'number')
+    ? item.horaLocal
+    : new Date(item.timestamp).getHours();
+  const update={};
+  if(sumar) update.fecha = item.fecha;
+  update.total = inc;
+  update.region = {[kReg]: inc};
+  update.tienda = {[kTie]: inc};
+  update.tiendaRegion = {[kReg]: {[kTie]: inc}};
+  update.asesor = {[kAtt]: inc};
+  if(sumar) update.asesorMeta = {[kAtt]: {nombre: item.nombre||'', tienda: item.tienda||'', region: item.region||''}};
+  update.asesorTienda = {[kTie]: {[kAtt]: inc}};
+  update.plan = {[kPl]: inc};
+  // [v1.8.6] Contadores por tienda → plan
+  // para que regionales/directores vean tops filtrados a su territorio.
+  update.planTienda = {[kTie]: {[kPl]: inc}};
+  // [v1.9.8] Por hora del día para el heatmap (0-23) — hora LOCAL del cliente
+  update.porHora = {[String(horaLocal)]: inc};
+  // [v1.9.9] Por tienda → hora del día, para filtrar el heatmap por territorio
+  update.porTiendaHora = {[kTie]: {[String(horaLocal)]: inc}};
+  if(item.tipoCotizacion === 'SERVICIO'){
+    // [v1.73.33] Cotización de servicio (AT&T Lite): sin equipo. Su propio
+    // contador, global y por tienda; "con equipo" = total − servicio.
+    update.servicio = inc;
+    update.servicioTienda = {[kTie]: inc};
+  } else {
+    update.equipo = {[kEq]: inc};
+    if(sumar) update.equipoMeta = {[kEq]: {nombre: item.equipoNombre||''}};
+    // [v1.8.6] Por tienda → equipo
+    update.equipoTienda = {[kTie]: {[kEq]: inc}};
+  }
+
+  // [v1.9.21] Contadores de features (portabilidad, seguro, control, accesorios)
+  // Solo se mueven si el flag estaba activo en la cotización.
+  // Global (todas las tiendas) + por tienda (para filtros del dashboard).
+  if(item.conPortabilidad){
+    update.conPortabilidad = inc;
+    update.portabilidadTienda = {[kTie]: inc};
+  }
+  if(item.conSeguro){
+    update.conSeguro = inc;
+    update.seguroTienda = {[kTie]: inc};
+  }
+  if(item.conControl){
+    update.conControl = inc;
+    update.controlTienda = {[kTie]: inc};
+  }
+  if(item.conAccesorios){
+    update.conAccesorios = inc;
+    update.accesoriosTienda = {[kTie]: inc};
+    // [v1.9.21] Top accesorios — contador por SKU global + por tienda
+    const skus = Array.isArray(item.accesoriosSkus) ? item.accesoriosSkus : [];
+    const nombres = Array.isArray(item.accesoriosNombres) ? item.accesoriosNombres : [];
+    if(skus.length > 0){
+      const topAcc = {};
+      const topAccMeta = {};
+      const topAccPorTienda = {};
+      skus.forEach(function(sku, idx){
+        if(!sku) return;
+        const kSku = k(sku);
+        topAcc[kSku] = inc;
+        // Nombre amigable para mostrar en dashboard
+        if(nombres[idx]){
+          topAccMeta[kSku] = {nombre: nombres[idx]};
+        }
+        // Por tienda
+        if(!topAccPorTienda[kTie]) topAccPorTienda[kTie] = {};
+        topAccPorTienda[kTie][kSku] = inc;
+      });
+      update.accesoriosTop = topAcc;
+      if(sumar) update.accesoriosMeta = topAccMeta;
+      update.accesoriosTopTienda = topAccPorTienda;
+    }
+  }
+
+  // [v1.10.25] Contador por tipo de operación (POSPAGO / RENOVACION).
+  // Global + por región + por tienda, para que el desglose se pueda ver
+  // en los 3 dashboards (DN: global, director: su región, regional: su zona).
+  if(item.tipoOperacion === 'POSPAGO' || item.tipoOperacion === 'RENOVACION'){
+    const kTipo = item.tipoOperacion; // ya es seguro (sin caracteres raros)
+    update.tipoOp = {[kTipo]: inc};
+    update.tipoOpRegion = {[kReg]: {[kTipo]: inc}};
+    update.tipoOpTienda = {[kTie]: {[kTipo]: inc}};
+  }
+  return update;
 }
 
 // [v1.10.3 BUG #5 FIX] Lock anti-doble-tap.
@@ -14215,6 +14222,7 @@ async function shareFlyerImage(){
   
   const fileName = 'cotizacion-primemx-' + Date.now() + '.png';
   const file = new File([lastGeneratedBlob], fileName, {type: 'image/png'});
+  let _registradaImagen = false;   // [v1.73.34]
   
   // [v1.10.12 BUG FIX] Armar listener visibilitychange ANTES de navigator.share
   // para que se dispare cuando el asesor regrese de WhatsApp.
@@ -14233,10 +14241,13 @@ async function shareFlyerImage(){
     // AHORA: registrarCotizacion encola síncronamente en localStorage ANTES
     // de cualquier cambio de app. Si el asesor cancela el share, revertimos.
     // Es el mismo patrón que usamos en flujo de texto desde v1.10.3.
+    // [v1.73.34] Se registra ESTE mismo payload: antes registrarCotizacion armaba otro
+    // con id distinto y, si el asesor cancelaba, la reversión no encontraba nada.
     const payloadPreShare = buildCotizacionPayload('imagen');
     const cotizacionId = payloadPreShare ? payloadPreShare.id : null;
     // Encolar y disparar persistencia (async, en background)
-    registrarCotizacion('imagen').catch(function(e){
+    _registradaImagen = true;
+    registrarCotizacion('imagen', {payload: payloadPreShare}).catch(function(e){
       console.warn('[registrarCotizacion imagen pre-share] error:', e);
     });
     
@@ -14275,7 +14286,9 @@ async function shareFlyerImage(){
   setTimeout(function(){URL.revokeObjectURL(url);}, 1000);
   // [v1.10.15] En el fallback de descarga directa, registrar AHORA
   // (sin cambio de app, sin background, no hay problema con await async)
-  registrarCotizacion('imagen').catch(function(e){
+  // [v1.73.34] Si ya se registró antes del selector (y el share falló por otra cosa
+  // que no fue cancelar), no se vuelve a registrar.
+  if(!_registradaImagen) registrarCotizacion('imagen').catch(function(e){
     console.warn('[registrarCotizacion imagen download] error final:', e);
   });
   // En fallback NO hay cambio de app → visibilitychange no se va a disparar.
@@ -14303,70 +14316,44 @@ function revertirCotizacionEncolada(cotizacionId){
     console.log('[Cotización] revertida de cola local:', cotizacionId);
   }catch(e){ console.warn('[revertir] cola:', e); }
   
-  // 2) Best-effort: borrar doc de Firestore por si ya alcanzó a persistir.
-  // Esperamos un poco para dar tiempo a que la persistencia inicial termine,
-  // después intentamos borrar. Si no estaba escrito todavía, no pasa nada.
-  setTimeout(async function(){
-    try{
-      if(typeof loadFirebase === 'function') await loadFirebase();
-      if(typeof firestoreDB === 'undefined' || !firestoreDB) return;
-      const docRef = firestoreFns.doc(firestoreDB, 'cotizaciones', cotizacionId);
-      const snap = await firestoreFns.getDoc(docRef);
-      if(snap.exists()){
-        // Existe → decrementar contadores en /resumenes y borrar doc
-        const data = snap.data();
-        const fecha = data.fecha;
-        if(fecha){
-          const resRef = firestoreFns.doc(firestoreDB, 'resumenes', fecha);
-          const k = function(s){return String(s||'').replace(/[\/\.\[\]\$#\*~`]/g,'_').replace(/\s+/g,'_');};
-          const dec = firestoreFns.increment(-1);
-          // Decrementar solo los contadores base, no metadata
-          const kReg = k(data.region||'_SIN_REGION');
-          const kTie = k(data.tienda||'_SIN_TIENDA');
-          const kAtt = k(data.attuid);
-          const kEq  = k(data.equipoId);
-          const kPl  = k(data.plan||'_SIN_PLAN');
-          const _dec = {
-            total: dec,
-            region: {[kReg]: dec},
-            tienda: {[kTie]: dec},
-            tiendaRegion: {[kReg]: {[kTie]: dec}},
-            asesor: {[kAtt]: dec},
-            asesorTienda: {[kTie]: {[kAtt]: dec}},
-            plan: {[kPl]: dec},
-            planTienda: {[kTie]: {[kPl]: dec}}
-          };
-          if(data.tipoCotizacion === 'SERVICIO'){
-            // [v1.73.33] Servicio: sin equipo, baja su propio contador
-            _dec.servicio = dec;
-            _dec.servicioTienda = {[kTie]: dec};
-          } else {
-            _dec.equipo = {[kEq]: dec};
-            _dec.equipoTienda = {[kTie]: {[kEq]: dec}};
+  // 2) Best-effort: quitarla de Firestore por si ya alcanzó a persistir.
+  // [v1.73.34] En una sola transacción: resta TODOS los contadores que sumó (los
+  // mismos de _resumenCambios, con -1: antes se quedaban portabilidad, seguro,
+  // control, accesorios y la hora) y borra la cotización. Solo resta si ya estaba
+  // contada. Con red lenta la escritura puede llegar tarde: si todavía no existe
+  // se vuelve a revisar a los ~6 y ~20 segundos.
+  const esperas = [1500, 4500, 14000];
+  const intentar = function(i){
+    setTimeout(async function(){
+      try{
+        if(typeof loadFirebase === 'function') await loadFirebase();
+        if(typeof firestoreDB === 'undefined' || !firestoreDB) return;
+        const docRef = firestoreFns.doc(firestoreDB, 'cotizaciones', cotizacionId);
+        const hecho = await firestoreFns.runTransaction(firestoreDB, async function(tx){
+          const snap = await tx.get(docRef);
+          if(!snap.exists()) return false;
+          const data = snap.data();
+          if(data.fecha && data.contabilizada === true){
+            tx.set(firestoreFns.doc(firestoreDB, 'resumenes', data.fecha), _resumenCambios(data, -1), {merge: true});
           }
-          await firestoreFns.setDoc(resRef, _dec, {merge: true});
-          // [v1.10.26] Decrementar también el contador de tipo de operación
-          // si la cotización revertida lo tenía.
-          const _tipo = data.tipoOperacion;
-          if(_tipo === 'POSPAGO' || _tipo === 'RENOVACION'){
-            await firestoreFns.setDoc(resRef, {
-              tipoOp: {[_tipo]: dec},
-              tipoOpRegion: {[kReg]: {[_tipo]: dec}},
-              tipoOpTienda: {[kTie]: {[_tipo]: dec}}
-            }, {merge: true});
-          }
+          tx.delete(docRef);
+          return true;
+        });
+        if(!hecho){
+          if(i + 1 < esperas.length) intentar(i + 1);
+          return;
         }
-        await firestoreFns.deleteDoc(docRef);
         console.log('[Cotización] revertida en Firestore:', cotizacionId);
         // Invalidar cache de dashboard
         if(typeof dashCache !== 'undefined'){
           Object.keys(dashCache).forEach(function(k){ delete dashCache[k]; });
         }
+      }catch(e){
+        console.warn('[revertir] Firestore (best-effort, no crítico):', e.message);
       }
-    }catch(e){
-      console.warn('[revertir] Firestore (best-effort, no crítico):', e.message);
-    }
-  }, 1500);
+    }, esperas[i]);
+  };
+  intentar(0);
 }
 
 function cotSendImage(){

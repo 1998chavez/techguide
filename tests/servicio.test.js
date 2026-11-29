@@ -187,6 +187,7 @@ function firestoreFalso(existente) {
     runTransaction: async (db, fn) => fn({
       get: async () => ({ exists: () => !!existente, data: () => existente }),
       set: (ref, data, opt) => sets.push({ ref, data, opt }),
+      delete: (ref) => sets.push({ ref, borrar: true }),
     }),
     setDoc: async (ref, data, opt) => sets.push({ ref, data, opt }),
     getDoc: async () => ({ exists: () => !!existente, data: () => existente }),
@@ -197,7 +198,7 @@ function firestoreFalso(existente) {
 function cargarPersistir(fs0) {
   const ctx = { firestoreFns: fs0.fns, firestoreDB: {}, loadFirebase: async () => {}, console };
   vm.createContext(ctx);
-  vm.runInContext(fnAsync('persistirCotizacion'), ctx);
+  vm.runInContext(fnAsync('persistirCotizacion') + '\n' + fnTope('_resumenCambios'), ctx);
   return ctx;
 }
 
@@ -253,11 +254,11 @@ function cargarRevertir(fs0) {
   };
   ctx.setColaCotizaciones = (x) => { ctx.cola = x; };
   vm.createContext(ctx);
-  vm.runInContext(fnTope('revertirCotizacionEncolada'), ctx);
+  vm.runInContext(fnTope('revertirCotizacionEncolada') + '\n' + fnTope('_resumenCambios'), ctx);
   return ctx;
 }
 test('revertir servicio: baja servicio y no toca equipos', async () => {
-  const f = firestoreFalso({ fecha: '2026-11-29', tipoCotizacion: 'SERVICIO', attuid: 'AB123C', tienda: 'PRM TDA LEON CENTRO', region: 'BAJIO', plan: 'AT&T Lite 2', tipoOperacion: 'POSPAGO' });
+  const f = firestoreFalso({ fecha: '2026-11-29', contabilizada: true, tipoCotizacion: 'SERVICIO', attuid: 'AB123C', tienda: 'PRM TDA LEON CENTRO', region: 'BAJIO', plan: 'AT&T Lite 2', tipoOperacion: 'POSPAGO' });
   const ctx = cargarRevertir(f);
   ctx.revertirCotizacionEncolada('A');
   await ctx._pend;
@@ -267,11 +268,11 @@ test('revertir servicio: baja servicio y no toca equipos', async () => {
   assert.deepEqual(decs[0].servicioTienda, { PRM_TDA_LEON_CENTRO: { inc: -1 } });
   assert.deepEqual(decs[0].plan, { 'AT&T_Lite_2': { inc: -1 } });
   assert.ok(!('equipo' in decs[0]) && !('equipoTienda' in decs[0]));
-  assert.deepEqual(decs[1].tipoOp, { POSPAGO: { inc: -1 } });
+  assert.deepEqual(decs[0].tipoOp, { POSPAGO: { inc: -1 } });
   assert.ok(f.sets.some((s) => s.borrar), 'borra la cotización');
 });
-test('revertir equipo: igual que antes', async () => {
-  const f = firestoreFalso({ fecha: '2026-11-29', attuid: 'AB123C', tienda: 'T1', region: 'BAJIO', plan: 'Oro', equipoId: 'ip17' });
+test('revertir equipo: baja equipo, no servicio', async () => {
+  const f = firestoreFalso({ fecha: '2026-11-29', contabilizada: true, attuid: 'AB123C', tienda: 'T1', region: 'BAJIO', plan: 'Oro', equipoId: 'ip17' });
   const ctx = cargarRevertir(f);
   ctx.revertirCotizacionEncolada('A');
   await ctx._pend;
