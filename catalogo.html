@@ -498,7 +498,7 @@ var APP={
  BLBL:['Hasta $500/mes','$501 a $900/mes','$901 a $1,500/mes','Más de $1,500/mes'],
 
  ready:function(){return !!(window.CAT&&window.PRICES&&window.PLANS_DATA);},
- hoy:function(){return new Date().toISOString().slice(0,10);},
+ hoy:function(){var d=new Date(),z=function(n){return (n<10?'0':'')+n;};return d.getFullYear()+'-'+z(d.getMonth()+1)+'-'+z(d.getDate());}, /* [v1.73.36] fecha local: con toISOString (UTC) los equipos desaparecían a las 18:00 del último día */
  fmx:function(n){return '$'+Math.round(n||0).toLocaleString('es-MX');},
  vigente:function(id){if(window.OCULTOS&&window.OCULTOS.indexOf(id)>=0)return false; /* [v1.73.2] ocultos por Diego */ var v=window.VIGENCY?window.VIGENCY[id]:null;return !v||v==='indefinido'||v>=this.hoy();},
  renta:function(p){var r=null;(window.PLANS_DATA||[]).forEach(function(x){if(x.name===p)r=x.renta;});return r;},
