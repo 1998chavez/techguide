@@ -1733,14 +1733,6 @@ function initPlans(deviceId){
     chips.innerHTML='<div class="no-plan-msg">Sin precios de plan disponibles para este equipo</div>';
     return;
   }
-  // Show "available from" info
-  const fromPlan = FIRST_PLAN[deviceId];
-  if(fromPlan){
-    const infoEl = document.createElement('div');
-    infoEl.style.cssText='font-size:11px;color:var(--label3);margin-bottom:8px;padding:5px 0';
-    infoEl.innerHTML='Disponible a partir del <b style="color:var(--ios-blue)">Plan '+fromPlan+'</b>';
-    chips.parentElement.insertBefore(infoEl, chips);
-  }
   // Build chips for plans that have at least one available price
   // [v1.9.28] $0 ahora es PRECIO VÁLIDO universalmente (equipo incluido en el
   // plan al plazo seleccionado). Antes había una lista blanca ZERO_PLAN_OK que
@@ -1767,6 +1759,15 @@ function initPlans(deviceId){
     chip.onclick=function(){selectPlan(plan.name);};
     chips.appendChild(chip);
   });
+  // "Disponible a partir del Plan X". [v1.73.36] X es el primer plan con precio
+  // (el primer chip). Antes salía de la tabla fija FIRST_PLAN y no seguía a las
+  // listas: Pixel 10, S26 y otros decían Plata con precio desde Azul 1.
+  if(firstPlan && (typeof FIRST_PLAN === 'undefined' || FIRST_PLAN[deviceId])){
+    const infoEl = document.createElement('div');
+    infoEl.style.cssText='font-size:11px;color:var(--label3);margin-bottom:8px;padding:5px 0';
+    infoEl.innerHTML='Disponible a partir del <b style="color:var(--ios-blue)">Plan '+firstPlan+'</b>';
+    chips.parentElement.insertBefore(infoEl, chips);
+  }
   if(firstPlan) selectPlan(firstPlan);
 }
 
@@ -3610,8 +3611,11 @@ function renderDescList(){
     const promo = resolvePrice(d.id, descSelectedPlan, descSelectedPlazo);
     if(promo === null || promo === undefined) return;
     const pct = ((contado - promo) / contado) * 100;
-    if(promo !== 0 && pct < 10) return;
-    const k = promo === 0 ? 'inc' : pct >= 70 ? '70' : pct >= 50 ? '50' : pct >= 30 ? '30' : '10';
+    // [v1.73.36] El cajón sale del % que se muestra (redondeado), no del exacto:
+    // con el exacto, un 49.6% salía "−50%" bajo "30–49%".
+    const pm = pctMostrar(pct);
+    if(promo !== 0 && pm < 10) return;
+    const k = promo === 0 ? 'inc' : pm >= 70 ? '70' : pm >= 50 ? '50' : pm >= 30 ? '30' : '10';
     groups[k].push({d:d, contado:contado, promo:promo, pct:pct});
   });
 

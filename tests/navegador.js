@@ -1405,9 +1405,72 @@ async function cancelar(nav, base) {
   await ctx.close();
 }
 
+// [v1.73.36] Auditoría: lo que se ve tiene que cuadrar con los datos.
+// 1) Descuentos: cada equipo cae en el cajón de su % mostrado.
+// 2) Ficha: "Disponible a partir del Plan X" = el primer plan con precio.
+// 3) Catálogo público: un equipo que vence hoy se ve hasta la medianoche local,
+//    no hasta las 18:00 (cuando en UTC ya es mañana).
+async function auditoria(nav, base) {
+  const ctx = await nav.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block', timezoneId: 'America/Mexico_City', locale: 'es-MX' });
+  await ctx.addInitScript((s) => { try { localStorage.setItem('primemx_sesion_v1', s); } catch (e) {} }, JSON.stringify(SES));
+  const p = await ctx.newPage(); p.setDefaultTimeout(6000); p.errores = [];
+  p.on('pageerror', (e) => p.errores.push(String(e.message).slice(0, 160)));
+  await p.clock.setFixedTime(new Date('2026-12-01T12:00:00-06:00'));
+  await p.goto(base, { waitUntil: 'load' }); await p.waitForTimeout(1800);
+  const d = await p.evaluate(() => {
+    const rangos = { 'Equipo incluido': [null, null], '70% o más': [70, 100], '50–69%': [50, 69], '30–49%': [30, 49], '10–29%': [10, 29] };
+    const malos = []; let filas = 0;
+    showDescuentos();
+    for (const pl of DESC_PLANS) for (const z of ['24', '30', '36']) {
+      descSetPlan(pl); descSetPlazo(z); ['inc', '70', '50', '30', '10'].forEach((k) => descExpanded.add(k)); renderDescList();
+      let caj = null;
+      for (const n of document.getElementById('desc-list').children) {
+        if (!n.classList.contains('top-comm-item')) { const s = n.querySelector('span'); if (s && rangos[s.textContent]) caj = s.textContent; continue; }
+        filas++;
+        const t = n.querySelector('small').textContent, r = rangos[caj];
+        const ok = t === 'Incluido' ? caj === 'Equipo incluido' : (r[0] !== null && Number(t.replace(/[^0-9]/g, '')) >= r[0] && Number(t.replace(/[^0-9]/g, '')) <= r[1]);
+        if (!ok) malos.push(pl + ' ' + z + 'm: ' + n.querySelector('.top-comm-name').textContent + ' ' + t + ' en "' + caj + '"');
+      }
+    }
+    return { filas, malos };
+  });
+  chk('Descuentos: ' + d.filas + ' filas, cada % dentro de su cajón', d.filas > 300 && d.malos.length === 0, d.malos.slice(0, 6));
+  const f = await p.evaluate(() => {
+    const malos = []; let con = 0;
+    show('s-ficha');
+    for (const dv of CAT.ios.concat(CAT.android)) {
+      if (!isVigent(dv.id)) continue;
+      showFicha(dv.id); initPlans(dv.id);
+      const chips = [...document.querySelectorAll('#plan-chips .plan-chip')].map((c) => c.dataset.plan);
+      const et = [...document.getElementById('plan-chips').parentElement.children].find((x) => /Disponible a partir del/.test(x.textContent));
+      if (!et) continue;
+      con++;
+      const plan = et.querySelector('b').textContent.replace(/^Plan /, '');
+      if (plan !== chips[0]) malos.push(dv.name + ': dice ' + plan + ', primer plan ' + chips[0]);
+    }
+    return { con, malos };
+  });
+  chk('Ficha: "Disponible a partir del Plan" = primer plan con precio (' + f.con + ' equipos)', f.con > 30 && f.malos.length === 0, f.malos);
+  chk('auditoría app: sin errores de página', p.errores.length === 0, p.errores);
+  await ctx.close();
+  // Catálogo público a las 20:00 del día en que vence un equipo (en UTC ya es el día siguiente).
+  const c2 = await nav.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block', timezoneId: 'America/Mexico_City', locale: 'es-MX' });
+  const q = await c2.newPage(); const err = []; q.on('pageerror', (e) => err.push(e.message));
+  await q.clock.setFixedTime(new Date('2026-12-04T20:00:00-06:00'));
+  await q.goto(base + 'catalogo.html', { waitUntil: 'load' }); await q.waitForTimeout(1500);
+  const v = await q.evaluate(() => {
+    const o = Object.values(window).find((x) => x && typeof x === 'object' && typeof x.vigente === 'function' && typeof x.hoy === 'function');
+    const id = Object.keys(window.VIGENCY).find((k) => window.VIGENCY[k] === '2026-12-04' && !(window.OCULTOS || []).includes(k));
+    return o ? { id, hoy: o.hoy(), vig: id ? o.vigente(id) : null } : null;
+  });
+  chk('catálogo público: a las 20:00 del 4-dic un equipo que vence el 4-dic sigue a la vista', v && v.id && v.hoy === '2026-12-04' && v.vig === true, v);
+  chk('catálogo público: sin errores de página (auditoría)', err.length === 0, err);
+  await c2.close();
+}
+
 (async () => {
   const modo = process.argv[2];
-  const modos = { inicio, reco, hoja, ficha, puntos, precal, platino, uso, rediseno, inventario, actualizacion, servicio, dashboard, cancelar };
+  const modos = { inicio, reco, hoja, ficha, puntos, precal, platino, uso, rediseno, inventario, actualizacion, servicio, dashboard, cancelar, auditoria };
   if (!modos[modo]) { console.error('modo desconocido: ' + modo); process.exit(2); }
   const srv = await servir(RAIZ);
   const base = 'http://127.0.0.1:' + srv.address().port + '/techguide/';
