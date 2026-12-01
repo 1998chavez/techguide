@@ -576,6 +576,9 @@ async function uso(nav, base) {
   // DC499W: sus clics no cuentan; ve el panel.
   for (const tema of ['light', 'dark']) {
     ({ ctx, p } = await abrir(nav, base, { tema }));
+    // [v1.73.35] Los datos de prueba son de noviembre: el "mes" del panel se fija al 29-nov
+    // para que la prueba no dependa del día en que se corre.
+    await p.clock.setFixedTime(new Date('2026-11-29T12:00:00-06:00'));
     await p.evaluate(() => localStorage.removeItem('primemx_uso_clics_v1'));
     await p.locator('.hv3-camp-card').first().click(); await p.waitForTimeout(300);
     chk(tema + ': los clics de DC499W no se cuentan', await p.evaluate(() => !localStorage.getItem('primemx_uso_clics_v1')));

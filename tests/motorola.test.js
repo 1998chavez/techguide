@@ -7,7 +7,8 @@ const { cargar } = require('./cargar-app.js');
 
 const ficha = (c, id) => c.CAT.android.find((d) => d.id === id);
 
-test('Edge 70 Fusión 12 GB: NPI, sin bundle, precio de la fila 119 hasta el 30-nov', () => {
+// [v1.73.35] Lista del 1-dic: fila 109, nuevo precio desde el 1-dic hasta el 10-ene.
+test('Edge 70 Fusión 12 GB: NPI, sin bundle, precio de la fila 109 (1-dic) hasta el 10-ene', () => {
   const c = cargar();
   const d = ficha(c, 'medge70f_12');
   assert.ok(d, 'existe en el catálogo');
@@ -16,9 +17,9 @@ test('Edge 70 Fusión 12 GB: NPI, sin bundle, precio de la fila 119 hasta el 30-
   assert.equal(d.specs.RAM, '12 GB');
   assert.equal(d.specs['Batería'], '5,200 mAh · 68W TurboPower');
   assert.equal(c.PRICES.medge70f_12.contado, 12999);
-  assert.equal(c.PRICES.medge70f_12.planes.Plata['36'], 7009.06);
+  assert.equal(c.PRICES.medge70f_12.planes.Plata['36'], 6429.31);
   assert.equal(c.PRICES.medge70f_12.planes.Diamante['36'], null); // [v1.73.19] Diamante NA desde el 19-nov
-  assert.equal(c.VIGENCY.medge70f_12, '2026-11-30');
+  assert.equal(c.VIGENCY.medge70f_12, '2027-01-10');
 });
 
 test('G77 + Moto Buds 2: NPI, con bundle, precio de la fila 142 hasta el 10-ene', () => {
