@@ -5410,6 +5410,19 @@ function incrementarCotizacionesHoy(){
     if(typeof registrarDiaActivo==='function') registrarDiaActivo();
   }catch(e){}
 }
+// [v1.73.37] Cuando el asesor cancela compartir, la cotización se resta del
+// dashboard (v1.73.34) y también tiene que bajar aquí; si no, el asesor veía una
+// cotización más que su gerente y su regional.
+function decrementarCotizacionesHoy(){
+  try{
+    const raw=localStorage.getItem(_cotHoyKey());
+    if(!raw) return;
+    const o=JSON.parse(raw);
+    if(!o || o.fecha!==_hoyISO()) return;
+    const n=parseInt(o.n,10)||0;
+    if(n>0) localStorage.setItem(_cotHoyKey(), JSON.stringify({fecha:o.fecha, n:n-1}));
+  }catch(e){}
+}
 
 // [v1.10.51] RACHA DE ACTIVIDAD — días consecutivos en que el asesor cotizó.
 // Guarda la lista de fechas con actividad (solo las últimas ~60 para no crecer
@@ -5469,6 +5482,51 @@ function calcularRacha(){
 function _kResumen(s){
   return String(s||'').replace(/[\/\.\[\]\$#\*~`]/g,'_').replace(/\s+/g,'_');
 }
+
+// [v1.73.37] TIENDAS EN LOS CONTEOS. Cada cotización se cuenta bajo el nombre de
+// tienda que trae la sesión del asesor, y el regional la busca con el nombre que
+// trae su lista de tiendas asignadas. Si los dos no venían escritos idéntico
+// ("PRM TDA LEON CENTRO" / "PRM TDA León Centro"), esas cotizaciones no le
+// aparecían al regional pero sí al gerente: el regional veía otro número.
+// Ahora la tienda se reconoce por esta llave (sin acentos, mayúsculas, espacios,
+// signos ni el "PRM TDA" del inicio; la misma equivalencia que usa Existencias)
+// en el Home, el dashboard, las alertas y la lista de regionales del director.
+function _claveTiendaConteo(s){
+  return String(s==null?'':s).normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase()
+    .replace(/[^A-Z0-9]+/g,' ').trim().replace(/^PRM TDA(\s+|$)/,'').replace(/\s+/g,' ');
+}
+// Tiendas que cubre un mando, la MISMA lista para el Home y el dashboard:
+// regional → sus tiendas asignadas (sin asignadas, su tienda); gerente → su tienda.
+// Antes el Home del gerente usaba sus asignadas si tenía y el dashboard solo su
+// tienda, y un regional sin asignadas veía en el dashboard el total del país.
+function _tiendasDelMando(perfil){
+  var rol=String((perfil&&perfil.rol)||'').toLowerCase();
+  if(rol!=='regional' && rol!=='gerente') return null;
+  var propia=String((perfil&&(perfil.tienda||perfil.sucursal))||'');
+  var asig=(perfil&&Array.isArray(perfil.tiendasAsignadas))?perfil.tiendasAsignadas.filter(Boolean):[];
+  if(rol==='regional' && asig.length) return asig.slice();
+  return propia ? [propia] : [];
+}
+// Por cada tienda de la lista (sin repetir la misma tienda), las llaves con que
+// quedaron contadas sus cotizaciones en los mapas por tienda del resumen.
+// k = la llave de la lista, la que se pinta y se usa para el detalle.
+function _tiendasEnConteo(lista, mapas){
+  var porClave={};
+  (mapas||[]).forEach(function(m){
+    Object.keys(m||{}).forEach(function(r){
+      var n=_claveTiendaConteo(r); if(!n) return;
+      (porClave[n]=porClave[n]||{})[r]=true;
+    });
+  });
+  var vistas={}, out=[];
+  (lista||[]).forEach(function(t){
+    var n=_claveTiendaConteo(t);
+    if(!n || vistas[n]) return;
+    vistas[n]=true;
+    out.push({k:_kResumen(t), n:n, claves:Object.keys(porClave[n]||{})});
+  });
+  return out;
+}
 async function contarEquipoHoy(){
   try{
     if(!asesorData || !asesorData.attuid) return null;
@@ -5505,13 +5563,12 @@ async function contarEquipoHoy(){
     // toda la región geográfica; pero un regional en TechGuide cubre sus
     // tiendas asignadas (un subconjunto), no la región entera. Por eso el Home
     // (12) no cuadraba con el dashboard (7).
-    var tiendas=(asesorData.tiendasAsignadas && asesorData.tiendasAsignadas.length)
-      ? asesorData.tiendasAsignadas
-      : [asesorData.tienda||asesorData.sucursal||''];
+    // [v1.73.37] Misma lista de tiendas y misma forma de reconocerlas que el
+    // dashboard (_tiendasDelMando / _tiendasEnConteo).
     var porTienda=d.tienda||{};
     var totT=0;
-    tiendas.filter(Boolean).forEach(function(t){
-      totT += (porTienda[_kResumen(t)] || 0);
+    _tiendasEnConteo(_tiendasDelMando(asesorData)||[], [porTienda]).forEach(function(g){
+      g.claves.forEach(function(r){ totT += (porTienda[r] || 0); });
     });
     return totT;
   }catch(e){
@@ -5781,6 +5838,9 @@ function _shouldDebounce(canal, clave){
   return false;
 }
 
+// [v1.73.37] id → fecha de las cotizaciones que sumaron al "cotizaste hoy" en esta
+// sesión, para restar solo lo que se sumó si el asesor cancela compartir.
+const _cotContadasHoy = {};
 // [v1.73.33] opc (opcional) = {payload, clave}: la cotización de servicio manda su
 // registro ya armado. Sin opc todo sigue igual que antes (equipo desde cotState).
 async function registrarCotizacion(canal, opc){
@@ -5820,6 +5880,7 @@ async function registrarCotizacion(canal, opc){
   // Se incrementa aquí (síncrono, junto al encolado eager) para que el
   // contador "cotizaste hoy" sea instantáneo sin pegar a Firestore.
   if(typeof incrementarCotizacionesHoy === 'function') incrementarCotizacionesHoy();
+  _cotContadasHoy[payload.id] = payload.fecha;   // [v1.73.37] para restarla si se cancela
 
   let success = false;
   try{
@@ -5916,6 +5977,21 @@ document.addEventListener('visibilitychange', function(){
   if(home && home.classList.contains('active') && typeof refrescarContadoresHome === 'function'){
     refrescarContadoresHome(true);
   }
+});
+
+// [v1.73.37] La tienda y la región con que se cuenta cada cotización salen de la
+// sesión, y la sesión solo se revalidaba al abrir la app en frío. Una PWA se
+// queda abierta días: a quien cambiaban de tienda le seguían contando las
+// cotizaciones en la tienda anterior (su gerente nuevo no las veía). Ahora se
+// revalida también al volver a la app, una vez al día (1 lectura por persona).
+var _sesionRevalidadaDia = null;
+document.addEventListener('visibilitychange', function(){
+  if(document.visibilityState !== 'visible') return;
+  if(!asesorData || typeof revalidarAccesoSesion !== 'function') return;
+  var hoy = (typeof _hoyISO === 'function') ? _hoyISO() : '';
+  if(_sesionRevalidadaDia === hoy) return;
+  _sesionRevalidadaDia = hoy;
+  revalidarAccesoSesion();
 });
 
 document.addEventListener('visibilitychange', function(){
@@ -7617,7 +7693,9 @@ async function leerResumenes(dias){
 function filtrarYAgregar(c, opts){
   const filterRegion=opts.region && opts.region!=='TODAS' ? opts.region : null;
   const filterTienda=opts.tienda || null;
-  const filterTiendasAsig=opts.tiendasAsignadas && opts.tiendasAsignadas.length ? opts.tiendasAsignadas : null;
+  // [v1.73.37] Una lista (aunque venga vacía) = vista de regional/gerente: solo sus
+  // tiendas. Antes una lista vacía caía al caso "sin filtro" y mostraba el país.
+  const filterTiendasAsig=Array.isArray(opts.tiendasAsignadas) ? opts.tiendasAsignadas : null;
   // [v1.10.9] Lista adicional de tiendas a mostrar como "sin actividad" en Top tiendas.
   // Para directores se llena con todas las tiendas del territorio (derivadas de
   // asesoresTerritorio). Antes solo los regionales/gerentes veían tiendas
@@ -7672,38 +7750,53 @@ function filtrarYAgregar(c, opts){
     return Object.keys((c.tiendaRegion||{})[kReg]||{});
   };
 
+  // [v1.73.37] Regional/gerente: cada tienda de su lista con TODAS las llaves con
+  // que quedaron contadas sus cotizaciones (la misma tienda escrita distinto), y
+  // sin contar dos veces una tienda repetida en la lista.
+  const gruposTienda = filterTiendasAsig ? _tiendasEnConteo(filterTiendasAsig, [
+    c.tienda, c.asesorTienda, c.equipoTienda, c.planTienda, c.porTiendaHora, c.portabilidadTienda, c.seguroTienda,
+    c.controlTienda, c.accesoriosTienda, c.accesoriosTopTienda, c.tipoOpTienda, c.servicioTienda]) : null;
+  const grupoDetalle = (gruposTienda && filterTienda) ? (gruposTienda.find(function(g){
+    return g.n === _claveTiendaConteo(filterTienda);
+  }) || null) : null;
+  const sumarAsesoresDe = function(claves){
+    claves.forEach(function(kTie){
+      const as=(c.asesorTienda||{})[kTie]||{};
+      Object.keys(as).forEach(function(a){
+        asesores[a]=(asesores[a]||0)+as[a];
+        if(as[a]>0)asesoresActivos.add(a);
+      });
+    });
+  };
+
   if(filterTiendasAsig){
     // ── Caso REGIONAL: filtrar por lista de tiendas asignadas ──────────
     // Sin drill-down de tienda: muestra todas sus tiendas. Si tiene drill-down
     // a una tienda específica, restringe más.
-    const setTiendasK = new Set(filterTiendasAsig.map(k));
+    const setTiendasK = new Set();
+    gruposTienda.forEach(function(g){ g.claves.forEach(function(r){ setTiendasK.add(r); }); });
     if(filterTienda){
       // Drill-down a una tienda concreta dentro de sus asignadas
       const kTie=k(filterTienda);
-      if(setTiendasK.has(kTie)){
-        const as=(c.asesorTienda||{})[kTie]||{};
-        Object.assign(asesores, as);
-        Object.values(as).forEach(function(n){total+=n;});
-        Object.keys(as).forEach(function(a){if(as[a]>0)asesoresActivos.add(a);});
+      if(grupoDetalle){
+        sumarAsesoresDe(grupoDetalle.claves);
+        Object.keys(asesores).forEach(function(a){ total+=asesores[a]; });
         tiendas[kTie]=total;
         // [v1.8.6] Equipos y planes SOLO de esa tienda
-        sumarEquiposPlanesPorTiendas(new Set([kTie]));
-        sumarHorasPorTiendas(new Set([kTie])); // [v1.9.9]
+        sumarEquiposPlanesPorTiendas(new Set(grupoDetalle.claves));
+        sumarHorasPorTiendas(new Set(grupoDetalle.claves)); // [v1.9.9]
       }
     } else {
       // Todas las tiendas asignadas
-      setTiendasK.forEach(function(kTie){
-        const cnt=(c.tienda||{})[kTie]||0;
+      gruposTienda.forEach(function(g){
+        let cnt=0;
+        g.claves.forEach(function(r){ cnt+=(c.tienda||{})[r]||0; });
         if(cnt>0){
-          tiendas[kTie]=cnt;
+          tiendas[g.k]=cnt;
           total+=cnt;
         }
         // Sumar asesores de esa tienda
-        const as=(c.asesorTienda||{})[kTie]||{};
-        Object.keys(as).forEach(function(a){
-          asesores[a]=(asesores[a]||0)+as[a];
-          if(as[a]>0)asesoresActivos.add(a);
-        });
+        sumarAsesoresDe(g.claves);
       });
       // [v1.8.6] Equipos y planes filtrados a las tiendas asignadas
       sumarEquiposPlanesPorTiendas(setTiendasK);
@@ -7778,7 +7871,13 @@ function filtrarYAgregar(c, opts){
     servicio: 0
   };
   let tiendasSetFeatures = null;
-  if(filterTienda){
+  if(gruposTienda){
+    // [v1.73.37] Regional/gerente: las mismas llaves que el total de arriba.
+    tiendasSetFeatures = [];
+    (filterTienda ? (grupoDetalle ? [grupoDetalle] : []) : gruposTienda).forEach(function(g){
+      g.claves.forEach(function(r){ tiendasSetFeatures.push(r); });
+    });
+  } else if(filterTienda){
     tiendasSetFeatures = [k(filterTienda)];
   } else if(filterTiendasAsig){
     if(filterTienda){
@@ -7858,15 +7957,17 @@ function filtrarYAgregar(c, opts){
       const tiendasParaCompletar = filterTiendasAsig || tiendasInactivasIncluir;
       if(!tiendasParaCompletar) return t;
       // Agregar tiendas asignadas que no aparecen en el resumen (= 0 cotizaciones)
-      const presentes = new Set(t.map(function(e){return e[0];}));
+      // [v1.73.37] "Aparece" se compara por tienda, no por cómo viene escrita: si no,
+      // la tienda con actividad salía además como fila "sin actividad".
+      const presentes = new Set(t.map(function(e){return _claveTiendaConteo(e[0]);}));
       const sanitize = function(s){
         return String(s||'').replace(/[\/\.\[\]\$#\*~`]/g,'_').replace(/\s+/g,'_');
       };
       tiendasParaCompletar.forEach(function(tnda){
-        const kt = sanitize(tnda);
-        if(!presentes.has(kt)){
+        const kt = sanitize(tnda), n = _claveTiendaConteo(tnda);
+        if(n && !presentes.has(n)){
           t.push([kt, 0]);
-          presentes.add(kt);
+          presentes.add(n);
         }
       });
       return t;
@@ -8127,9 +8228,10 @@ function calcularActividadRegionales(regionales, consolidado, filterRegion){
     // Filtrar por región si aplica
     if(filterRegion && k(r.region) !== k(filterRegion)) return;
     // Sumar cotizaciones de sus tiendas asignadas
+    // [v1.73.37] Igual que en el dashboard del propio regional (_tiendasEnConteo).
     let total = 0;
-    (r.tiendas||[]).forEach(function(t){
-      total += (tiendaCounts[k(t)] || 0);
+    _tiendasEnConteo(r.tiendas||[], [tiendaCounts]).forEach(function(g){
+      g.claves.forEach(function(x){ total += (tiendaCounts[x] || 0); });
     });
     result.push({
       attuid: r.attuid,
@@ -8374,15 +8476,16 @@ function abrirDashboardConSesionActual(){
     regionRow.style.display='none';
     regionSel.disabled=true;
     // Filtro especial: lista de tiendas asignadas (no región)
-    dashState.tiendasAsignadasFiltro = asesorData.tiendasAsignadas || [];
+    // [v1.73.37] La misma lista que el Home (_tiendasDelMando).
+    dashState.tiendasAsignadasFiltro = _tiendasDelMando(asesorData) || [];
   } else if(rol==='gerente'){
     // [v1.9.7] Gerente de tienda — ve SOLO los ejecutivos de SU tienda
-    const miTienda = asesorData.tienda || '';
     title.textContent='Dashboard';   // [v1.73.33] el rol va en el subtítulo
     regionRow.style.display='none';
     regionSel.disabled=true;
     // Filtra a su única tienda usando la lista de tiendas asignadas (con 1 sola)
-    dashState.tiendasAsignadasFiltro = miTienda ? [miTienda] : [];
+    // [v1.73.37] La misma lista que el Home (_tiendasDelMando): su tienda.
+    dashState.tiendasAsignadasFiltro = _tiendasDelMando(asesorData) || [];
   } else {
     // Asesor: mini-dashboard personal
     title.textContent='Mi actividad';
@@ -8488,8 +8591,8 @@ function calcularAlertas(data){
   // (es decir, tienen 0 cotizaciones en el período seleccionado)
   let misTiendas = [];
   if(!hayFiltroTiendaEspecifica && (rol === 'regional' || rol === 'gerente')){
-    misTiendas = asesorData.tiendasAsignadas || [];
-    if(rol === 'gerente' && asesorData.tienda) misTiendas = [asesorData.tienda];
+    // [v1.73.37] Las mismas tiendas que cuenta su dashboard.
+    misTiendas = _tiendasDelMando(asesorData) || [];
   }
   // [v1.72.6] En el detalle por regional, las alertas son las de ESE regional.
   if(!hayFiltroTiendaEspecifica && dashState.regionalFiltro){
@@ -8509,13 +8612,16 @@ function calcularAlertas(data){
     // así que ninguna tienda quedaba fuera y nunca se generaban alertas.
     (s.topTiendas||[]).forEach(function(t){
       if(t[1] > 0){
-        tiendasActivas.add(t[0]);
+        tiendasActivas.add(_claveTiendaConteo(t[0]));   // [v1.73.37] por tienda, no por cómo viene escrita
       }
     });
     const tiendasInactivas = [];
+    const yaVistas = {};   // [v1.73.37] una tienda repetida en la lista alerta una vez
     misTiendas.forEach(function(t){
-      const k = sanitize(t);
-      if(!tiendasActivas.has(k)) tiendasInactivas.push(t);
+      const n = _claveTiendaConteo(t);
+      if(!n || yaVistas[n]) return;
+      yaVistas[n] = true;
+      if(!tiendasActivas.has(n)) tiendasInactivas.push(t);
     });
     
     if(tiendasInactivas.length > 0){
@@ -13530,7 +13636,7 @@ setTimeout(function(){
     // [v1.10.88] Revalidar acceso en segundo plano: si el colaborador fue dado
     // de baja (doc borrado o activo:false), cierra la sesión. Solo revoca ante
     // respuesta definitiva del servidor; sin internet no penaliza.
-    setTimeout(function(){ if(typeof revalidarAccesoSesion==='function') revalidarAccesoSesion(); }, 1500);
+    setTimeout(function(){ if(typeof revalidarAccesoSesion==='function'){ _sesionRevalidadaDia = _hoyISO(); revalidarAccesoSesion(); } }, 1500);   // [v1.73.37] cuenta como la del día
     // Si hay sesión guardada, intentar vaciar cola al arrancar
     setTimeout(flushColaCotizaciones, 2000);
   }
@@ -14312,6 +14418,13 @@ async function shareFlyerImage(){
 // de Firestore si ya alcanzó a crearse (best-effort, sin bloquear).
 function revertirCotizacionEncolada(cotizacionId){
   if(!cotizacionId) return;
+  // [v1.73.37] Bajar también el "cotizaste hoy" del asesor (solo si esta cotización
+  // lo subió hoy), para que su número sea el mismo que ven su gerente y su regional.
+  if(_cotContadasHoy[cotizacionId]){
+    if(_cotContadasHoy[cotizacionId] === _hoyISO()) decrementarCotizacionesHoy();
+    delete _cotContadasHoy[cotizacionId];
+    if(typeof refrescarContadoresHome === 'function') refrescarContadoresHome(true);
+  }
   // 1) Sacar de la cola local
   try{
     const cola = getColaCotizaciones();

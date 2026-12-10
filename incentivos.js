@@ -1,5 +1,5 @@
 // =============================================================================
-// TechGuide — incentivos.js  [v1.73.7 · flyers de noviembre 2026]
+// TechGuide — incentivos.js  [v1.73.37 · OPPO de diciembre 2026]
 // FUENTE ÚNICA de los incentivos de equipo (bonos de marca, nivel EJECUTIVO).
 //
 // [v1.73.7] LOS FLYERS YA PAGAN EN PUNTOS, NO EN PESOS ("Gana puntos y llena tu
@@ -33,12 +33,13 @@
 // nómina para gerentes y semanal para ejecutivos. Sujeto a nuevo esquema de
 // comisiones."
 window.PUNTOS_FLYERS = [
-  // ── OPPO — del 2 de noviembre al 6 de diciembre de 2026 ──────────────────
-  // Find X10 (lanzamiento) 220 pts: con ficha desde v1.73.13 (versión AT&T
-  // 12/512 GB + Enco Clip2). El Find X9 Pro sigue OCULTO (Diego, 10-nov): sus
-  // puntos quedan registrados pero no se ve en la app.
-  { marca:'OPPO', ini:'2026-11-02', fin:'2026-12-06', puntos:{
-    opfindx9pro:220, opfindx10:220, opreno16:330, opreno16f:225, opa6k:45, opa6:45 } },
+  // ── OPPO — del 7 de diciembre de 2026 al 3 de enero de 2027 ──────────────
+  // [v1.73.37] Flyer nuevo: mismos puntos que el de noviembre salvo el Find X10,
+  // que sube de 220 a 300. Find X10 = versión AT&T 12/512 GB + Enco Clip2. El
+  // Find X9 Pro sigue OCULTO (Diego, 10-nov): sus puntos quedan registrados
+  // pero no se ve en la app.
+  { marca:'OPPO', ini:'2026-12-07', fin:'2027-01-03', puntos:{
+    opfindx9pro:220, opfindx10:300, opreno16:330, opreno16f:225, opa6k:45, opa6:45 } },
   // ── MOTOROLA — del 5 de octubre de 2026 al 3 de enero de 2027 ─────────────
   // El flyer dice "Moto Edge 70 Pro": en el catálogo vive como bundle con Watch
   // y con Watch + Chamarra; los dos pagan igual (como en flyers anteriores).
