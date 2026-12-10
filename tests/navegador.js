@@ -689,7 +689,7 @@ async function rediseno(nav, base) {
     await p.evaluate(() => { showFicha('opa6'); }); await p.waitForTimeout(400);
     await p.evaluate(() => { selectPlan('Plata'); setPlazo(36, [...document.querySelectorAll('.plazo-btn')][2]); }); await p.waitForTimeout(150);
     const a6 = await p.evaluate(() => [...document.querySelectorAll('.fx-col')].map((c) => c.textContent).join(' | ') + ' | ' + document.querySelector('.fx-nota').textContent);
-    chk(tema + ': A6 (80%): enganche de 1 a 3 rentas y mensualidad $706', /Enganche en rentas\$650 a \$1,950/.test(a6) && /Mensualidad\$706/.test(a6) && /garantía/.test(a6), a6);
+    chk(tema + ': A6 (85%): enganche de 1 a 3 rentas y mensualidad $692', /Enganche en rentas\$650 a \$1,950/.test(a6) && /Mensualidad\$692/.test(a6) && /garantía/.test(a6), a6);
     // Capacidades: botones dentro del encabezado
     await p.evaluate(() => { showFicha('px10pro'); }); await p.waitForTimeout(400);
     const cap = await p.evaluate(() => [...document.querySelectorAll('#storage-sel .storage-btn')].map((b) => b.textContent + (b.getAttribute('aria-pressed') === 'true' ? '*' : '')));
