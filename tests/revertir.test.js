@@ -81,7 +81,7 @@ function revertir(docs, cola) {
     Date,
   };
   vm.createContext(ctx);
-  vm.runInContext(fnTope('revertirCotizacionEncolada') + '\n' + fnTope('_resumenCambios'), ctx);
+  vm.runInContext('const _cotContadasHoy = {};\n' + fnTope('revertirCotizacionEncolada') + '\n' + fnTope('_resumenCambios'), ctx);   // [v1.73.37]
   // Corre el siguiente temporizador pendiente y espera su trabajo
   ctx.correr = async () => { const t = timers.shift(); if (!t) return null; await t.fn(); return t.ms; };
   ctx.escrito = escrito;

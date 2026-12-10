@@ -22,12 +22,13 @@ function cargar() {
   vm.runInContext(app.slice(a, b), ctx, { filename: 'app.js <puntos>' });
   return ctx;
 }
-const HOY = '2026-11-10';
+// [v1.73.37] OPPO trae flyer nuevo (7-dic-2026 al 3-ene-2027): Find X10 sube a 300.
+const HOY = '2026-12-10';
 
 test('puntos de ejecutivo tal cual los flyers', () => {
   const c = cargar();
   const esperado = {
-    opfindx9pro: 220, opfindx10: 220, opreno16: 330, opreno16f: 225, opa6k: 45, opa6: 45,
+    opfindx9pro: 220, opfindx10: 300, opreno16: 330, opreno16f: 225, opa6k: 45, opa6: 45,
     mg77: 230, medge70f_npi: 245, medge70pro_w: 450, medge70pro_wc: 450,
     mg77_buds2: 230, medge70f_12: 245, // [v1.73.11] mismos puntos que su modelo
     hx6e: 80, hx6e_256: 130, hx7e: 180, honor600: 280,
@@ -45,10 +46,11 @@ test('cada equipo con puntos existe en el catálogo', () => {
 
 test('los puntos se apagan solos fuera de las fechas del flyer', () => {
   const c = cargar();
-  assert.equal(c.puntosEquipo('opreno16', null, '2026-11-01'), 0);
-  assert.equal(c.puntosEquipo('opreno16', null, '2026-11-02'), 330);
-  assert.equal(c.puntosEquipo('opreno16', null, '2026-12-06'), 330);
-  assert.equal(c.puntosEquipo('opreno16', null, '2026-12-07'), 0);
+  assert.equal(c.puntosEquipo('opreno16', null, '2026-12-06'), 0);
+  assert.equal(c.puntosEquipo('opreno16', null, '2026-12-07'), 330);
+  assert.equal(c.puntosEquipo('opfindx10', null, '2027-01-03'), 300);
+  assert.equal(c.puntosEquipo('opreno16', null, '2027-01-03'), 330);
+  assert.equal(c.puntosEquipo('opreno16', null, '2027-01-04'), 0);
   assert.equal(c.puntosEquipo('mg77', null, '2027-01-03'), 230);
   assert.equal(c.puntosEquipo('mg77', null, '2027-01-04'), 0);
   assert.equal(c.puntosEquipo('honor600', null, '2026-12-27'), 280);
@@ -77,7 +79,7 @@ test('pastilla: moneda, número y "pts"; vacía sin puntos', () => {
   assert.match(h, /aria-label="330 puntos por venta"/);
   assert.match(h, /<b>330<\/b> pts/);
   assert.equal(c.ptsPastilla('sa17', HOY), '');
-  assert.equal(c.ptsPastilla('opreno16', '2026-12-07'), '');
+  assert.equal(c.ptsPastilla('opreno16', '2027-01-04'), '');
 });
 
 test('la hoja de WhatsApp (para el cliente) no lleva puntos', () => {

@@ -254,7 +254,8 @@ function cargarRevertir(fs0) {
   };
   ctx.setColaCotizaciones = (x) => { ctx.cola = x; };
   vm.createContext(ctx);
-  vm.runInContext(fnTope('revertirCotizacionEncolada') + '\n' + fnTope('_resumenCambios'), ctx);
+  // [v1.73.37] revertir también baja el "cotizaste hoy" (vacío aquí: nada que bajar)
+  vm.runInContext('const _cotContadasHoy = {};\n' + fnTope('revertirCotizacionEncolada') + '\n' + fnTope('_resumenCambios'), ctx);
   return ctx;
 }
 test('revertir servicio: baja servicio y no toca equipos', async () => {
@@ -285,7 +286,7 @@ test('revertir equipo: baja equipo, no servicio', async () => {
 test('dashboard: servicio por territorio (tiendas del regional, región y global)', () => {
   const ctx = {};
   vm.createContext(ctx);
-  vm.runInContext(fnTope('filtrarYAgregar'), ctx);
+  vm.runInContext(['_kResumen', '_claveTiendaConteo', '_tiendasEnConteo', 'filtrarYAgregar'].map(fnTope).join('\n'), ctx);   // [v1.73.37]
   const cons = {
     total: 30, region: { BAJIO: 30 }, tienda: { T1: 20, T2: 10 }, tiendaRegion: { BAJIO: { T1: 20, T2: 10 } },
     asesor: {}, asesorMeta: {}, asesorTienda: {}, equipo: {}, plan: {}, equipoTienda: {}, planTienda: {}, porTiendaHora: {},
@@ -324,7 +325,7 @@ test('registrar con registro propio: usa ese payload y su clave anti doble toque
     setTimeout: () => {}, Date,
   };
   vm.createContext(ctx);
-  vm.runInContext('const _registrarCotizacionLock = {};\n' + extraerFuncion(APP, '_shouldDebounce') + '\n' + fnAsync('registrarCotizacion'), ctx);
+  vm.runInContext('const _registrarCotizacionLock = {};\nconst _cotContadasHoy = {};\n' + extraerFuncion(APP, '_shouldDebounce') + '\n' + fnAsync('registrarCotizacion'), ctx);
   const p = { id: 'SV1', fecha: '2026-11-29' };
   assert.equal(await ctx.registrarCotizacion('imagen', { payload: p, clave: 'SV|lite2' }), true);
   assert.deepEqual(persistidos.map((x) => x.id), ['SV1']);

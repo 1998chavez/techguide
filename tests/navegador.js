@@ -95,7 +95,8 @@ async function inicio(nav, base) {
     });
     return { camp, mom };
   });
-  chk('campaña: Reno 16 Plata $781 y Oro $834 al mes', JSON.stringify(mens.camp) === JSON.stringify(['Enganche máx: $4,719', 'Mensualidad: $781', 'Enganche máx: $3,919', 'Mensualidad: $834']), mens.camp);
+  // [v1.73.37] Lista del 10-dic: Reno 16 Plata 36 $9,159.42 y Oro 36 $7,559.70.
+  chk('campaña: Reno 16 Plata $777 y Oro $830 al mes', JSON.stringify(mens.camp) === JSON.stringify(['Enganche máx: $4,580', 'Mensualidad: $777', 'Enganche máx: $3,780', 'Mensualidad: $830']), mens.camp);
   chk('momento: cada tarjeta trae su mensualidad', mens.mom.length > 0 && mens.mom.every(Boolean), mens.mom);
   // [v1.73.14] Ajustados a crédito: pestañas por plan, 8 tarjetas = creditoEquipos.
   // [v1.73.15] Sin selector de plazo: cada tarjeta muestra el plazo de su enganche más bajo.
@@ -671,8 +672,8 @@ async function rediseno(nav, base) {
         plazos: [...document.querySelectorAll('.plazo-btn')].map((b) => b.getAttribute('aria-pressed')).join() };
     });
     chk(tema + ': ficha con Cotizar visible sin scroll', f.cotizarAbajo <= f.alto, f.cotizarAbajo);
-    chk(tema + ': ficha Reno 16 Plata 36: $9,438.70, sello 50%', /9,438\.70/.test(f.monto) && f.sello === '50% de descuento', f);
-    chk(tema + ': enganche máx $4,719 y mensualidad $781 (igual que el inicio)', f.cols.join() === '$4,719,$781', f.cols);
+    chk(tema + ': ficha Reno 16 Plata 36: $9,159.42, sello 52%', /9,159\.42/.test(f.monto) && f.sello === '52% de descuento', f);
+    chk(tema + ': enganche máx $4,580 y mensualidad $777 (igual que el inicio)', f.cols.join() === '$4,580,$777', f.cols);
     chk(tema + ': [v1.73.28] sin el cuadro gris de "sin enganche"', f.nota === '', f.nota);
     chk(tema + ': pestañas sin Planes, Especificaciones primero', f.tabs.join() === 'Especificaciones*,Argumentos,Similares,Accesorios,YouTube', f.tabs);
     chk(tema + ': todas las especificaciones en cuadritos', f.specs === f.nSpecs, f);
@@ -709,17 +710,17 @@ async function rediseno(nav, base) {
         principal: [...document.querySelectorAll('#cot-overlay .ct-acciones button')].sort((x, y) => y.getBoundingClientRect().width - x.getBoundingClientRect().width)[0].getAttribute('onclick') };
     });
     chk(tema + ': cotización con el resumen a la vista al abrir', c.resumenArriba < c.alto, c);
-    chk(tema + ': sin enganche: hoy $0 y $912 al mes; con 50%: $4,719 y $781', c.antes === '$0,$912' && c.despues === '$4,719,$781' && c.eng === '$4,719', c);
+    chk(tema + ': sin enganche: hoy $0 y $904 al mes; con 50%: $4,580 y $777', c.antes === '$0,$904' && c.despues === '$4,580,$777' && c.eng === '$4,580', c);
     chk(tema + ': comisión cerrada como hoy, con su monto', c.comision[0] === false && c.comision[1] === 'false' && /^\$\d/.test(c.comision[2]), c.comision);
     chk(tema + ': portabilidad, control y seguro en una fila', c.servicios === 3 && c.port === '20% x 6 meses', c);
-    chk(tema + ': tarjeta del equipo con plan, plazo y precio', /PLATA36 meses · \$9,438\.70/.test(c.plan), c.plan);
+    chk(tema + ': tarjeta del equipo con plan, plazo y precio', /PLATA36 meses · \$9,159\.42/.test(c.plan), c.plan);
     chk(tema + ': tipo marcado con aria-pressed y 3 envíos en una fila', c.tipo === 'true' && c.acciones === 3, c);
     chk(tema + ': el botón grande es Enviar imagen [v1.73.24]', c.principal === 'cotSendImage()', c.principal);
     await p.evaluate(() => cotSetDeposito()); await p.waitForTimeout(100);
     const dep = await p.evaluate(() => ({ visible: getComputedStyle(document.getElementById('cot-deposito-custom-wrap')).display !== 'none', txt: document.getElementById('cot-deposito-pill').innerText.trim() }));
     chk(tema + ': depósito: Agregar abre el monto y cambia a Quitar', dep.visible && dep.txt === 'Quitar', dep);
     await p.evaluate(() => { document.getElementById('cot-deposito-input').value = '500'; cotRender(); });
-    chk(tema + ': el depósito suma al pago inicial', (await p.locator('#cot-resumen .ct-total b').first().textContent()) === '$5,219');
+    chk(tema + ': el depósito suma al pago inicial', (await p.locator('#cot-resumen .ct-total b').first().textContent()) === '$5,080');
     await p.evaluate(() => cotSetDeposito());
     await p.evaluate(() => toggleCommSection()); await p.waitForTimeout(100);
     chk(tema + ': la comisión se abre al tocarla', await p.evaluate(() => document.getElementById('comm-section').getAttribute('aria-expanded') === 'true'));
@@ -1366,6 +1367,9 @@ async function cancelar(nav, base) {
     Object.defineProperty(navigator, 'canShare', { value: () => true, configurable: true });
   });
   const enCola = (id) => p.evaluate((x) => getColaCotizaciones().some((it) => it.id === x), id);
+  // [v1.73.37] Cancelar no sube el "cotizaste hoy" del asesor (igual que el dashboard).
+  const hoyAntes = await p.evaluate(() => contarCotizacionesHoy());
+  const hoyIgual = async (mas = 0) => { await p.waitForTimeout(300); return (await p.evaluate(() => contarCotizacionesHoy())) === hoyAntes + mas; };
   // 1) Equipo por texto, cancelado
   await p.evaluate(() => { showFicha('opreno16'); selectPlan('Plata'); }); await p.waitForTimeout(400);
   await p.evaluate(() => { openCotModal(); cotSetTipo('POSPAGO'); }); await p.waitForTimeout(300);
@@ -1374,6 +1378,7 @@ async function cancelar(nav, base) {
   let r = await p.evaluate(() => ({ regs: window.__regs.slice(), rev: window.__rev.slice() }));
   chk('texto cancelado: revierte el id que registró', r.regs.length === 1 && r.regs[0] && r.rev[0] === r.regs[0], r);
   chk('texto cancelado: sale de la cola', !(await enCola(r.regs[0])));
+  chk('texto cancelado: "cotizaste hoy" no cambia', await hoyIgual());
   // 2) Equipo por imagen, cancelado
   await p.evaluate(() => { window.__regs = []; window.__rev = []; openCotModal(); cotSetTipo('POSPAGO'); }); await p.waitForTimeout(300);
   await p.evaluate(() => cotSendImage());
@@ -1401,6 +1406,7 @@ async function cancelar(nav, base) {
   r = await p.evaluate(() => ({ regs: window.__regs.slice(), rev: window.__rev.slice() }));
   chk('servicio cancelado: revierte el id que registró', r.regs.length === 1 && /_SERVICIO_lite3_/.test(r.regs[0] || '') && r.rev[0] === r.regs[0], r);
   chk('servicio cancelado: sale de la cola', !(await enCola(r.regs[0])));
+  chk('"cotizaste hoy" solo sube con la imagen que sí se compartió', await hoyIgual(1));
   chk('sin errores de página (cancelar)', p.errores.length === 0, p.errores);
   await ctx.close();
 }
@@ -1454,16 +1460,19 @@ async function auditoria(nav, base) {
   chk('auditoría app: sin errores de página', p.errores.length === 0, p.errores);
   await ctx.close();
   // Catálogo público a las 20:00 del día en que vence un equipo (en UTC ya es el día siguiente).
+  // [v1.73.37] El día sale del catálogo (el primer equipo no oculto con fecha de fin).
+  const cat = (() => { const x = { window: {} }; x.window = x; require('vm').createContext(x); require('vm').runInContext(require('fs').readFileSync(path.join(RAIZ, 'catalog.js'), 'utf8'), x); return x; })();
+  const idV = Object.keys(cat.VIGENCY).find((k) => /^\d{4}-\d{2}-\d{2}$/.test(cat.VIGENCY[k]) && !(cat.OCULTOS || []).includes(k));
+  const diaV = cat.VIGENCY[idV];
   const c2 = await nav.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block', timezoneId: 'America/Mexico_City', locale: 'es-MX' });
   const q = await c2.newPage(); const err = []; q.on('pageerror', (e) => err.push(e.message));
-  await q.clock.setFixedTime(new Date('2026-12-04T20:00:00-06:00'));
+  await q.clock.setFixedTime(new Date(diaV + 'T20:00:00-06:00'));
   await q.goto(base + 'catalogo.html', { waitUntil: 'load' }); await q.waitForTimeout(1500);
-  const v = await q.evaluate(() => {
+  const v = await q.evaluate((id) => {
     const o = Object.values(window).find((x) => x && typeof x === 'object' && typeof x.vigente === 'function' && typeof x.hoy === 'function');
-    const id = Object.keys(window.VIGENCY).find((k) => window.VIGENCY[k] === '2026-12-04' && !(window.OCULTOS || []).includes(k));
-    return o ? { id, hoy: o.hoy(), vig: id ? o.vigente(id) : null } : null;
-  });
-  chk('catálogo público: a las 20:00 del 4-dic un equipo que vence el 4-dic sigue a la vista', v && v.id && v.hoy === '2026-12-04' && v.vig === true, v);
+    return o ? { id, hoy: o.hoy(), vig: o.vigente(id) } : null;
+  }, idV);
+  chk('catálogo público: a las 20:00 del ' + diaV + ' un equipo que vence ese día sigue a la vista', v && v.id && v.hoy === diaV && v.vig === true, v);
   chk('catálogo público: sin errores de página (auditoría)', err.length === 0, err);
   await c2.close();
 }
