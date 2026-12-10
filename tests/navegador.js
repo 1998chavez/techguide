@@ -1477,9 +1477,36 @@ async function auditoria(nav, base) {
   await c2.close();
 }
 
+// [v1.73.38] "Cotizaste hoy" y la racha salen del conteo del asesor en Firestore:
+// en un teléfono nuevo (sin nada local) se ve lo que cotizó en los otros.
+async function dispositivos(nav, base) {
+  const { ctx, p } = await abrir(nav, base, { ses: Object.assign({}, SES, { name: 'ASESOR PRUEBA', attuid: 'AP123X', rol: 'asesor', tiendasAsignadas: [] }) });
+  await p.evaluate(() => { show('s-home'); });
+  const r = await p.evaluate(async () => {
+    const f = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    const hoy = new Date(), ayer = new Date(); ayer.setDate(hoy.getDate() - 1);
+    const local = contarCotizacionesHoy();
+    window.leerMiConteo = async () => ({ [f(hoy)]: 4, [f(ayer)]: 2 });
+    await actualizarPulsoHome();
+    await new Promise((res) => setTimeout(res, 1300));
+    return { local, num: document.getElementById('hv2-cot-hoy').textContent, racha: (document.getElementById('hv2-racha-txt') || {}).textContent };
+  });
+  chk('teléfono sin cotizaciones locales: "cotizaste hoy" trae las 4 de Firestore', r.local === 0 && r.num === '4/10', r);
+  chk('la racha cuenta los días de otros dispositivos', /Racha de 2 días/.test(r.racha || ''), r.racha);
+  const sinRed = await p.evaluate(async () => {
+    window.leerMiConteo = async () => null;
+    await actualizarPulsoHome();
+    await new Promise((res) => setTimeout(res, 1300));
+    return document.getElementById('hv2-cot-hoy').textContent;
+  });
+  chk('sin red: se queda el contador de este teléfono', sinRed === '0/10', sinRed);
+  chk('sin errores de página (dispositivos)', p.errores.length === 0, p.errores);
+  await ctx.close();
+}
+
 (async () => {
   const modo = process.argv[2];
-  const modos = { inicio, reco, hoja, ficha, puntos, precal, platino, uso, rediseno, inventario, actualizacion, servicio, dashboard, cancelar, auditoria };
+  const modos = { inicio, reco, hoja, ficha, puntos, precal, platino, uso, rediseno, inventario, actualizacion, servicio, dashboard, cancelar, auditoria, dispositivos };
   if (!modos[modo]) { console.error('modo desconocido: ' + modo); process.exit(2); }
   const srv = await servir(RAIZ);
   const base = 'http://127.0.0.1:' + srv.address().port + '/techguide/';
