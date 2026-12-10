@@ -140,5 +140,6 @@ test('envíos de equipo: se registra y se revierte con el MISMO id', () => {
   assert.ok(/registrarCotizacion\('imagen', \{payload: payloadPreShare\}\)/.test(share));
   assert.ok(/revertirCotizacionEncolada\(cotizacionId\)/.test(share));
   assert.ok(/if\(!_registradaImagen\) registrarCotizacion\('imagen'\)/.test(share), 'no se registra dos veces si el share falla');
-  assert.ok(/tx\.set\(resRef, _resumenCambios\(item, 1\), \{merge:true\}\);/.test(fnTope('persistirCotizacion')));
+  // [v1.73.38] Se suma con la tienda del registro del colaborador (real), la que guarda el documento.
+  assert.ok(/tx\.set\(resRef, _resumenCambios\(real, 1\), \{merge:true\}\);/.test(fnTope('persistirCotizacion')));
 });

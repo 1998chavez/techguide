@@ -198,7 +198,7 @@ function firestoreFalso(existente) {
 function cargarPersistir(fs0) {
   const ctx = { firestoreFns: fs0.fns, firestoreDB: {}, loadFirebase: async () => {}, console };
   vm.createContext(ctx);
-  vm.runInContext(fnAsync('persistirCotizacion') + '\n' + fnTope('_resumenCambios'), ctx);
+  vm.runInContext(fnAsync('persistirCotizacion') + '\n' + ['_resumenCambios', '_kResumen', '_docConteoAsesor', '_conteoAsesorCambios', '_cotConPerfilVigente'].map(fnTope).join('\n'), ctx);   // [v1.73.38]
   return ctx;
 }
 

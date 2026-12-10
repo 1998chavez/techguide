@@ -4592,6 +4592,7 @@ function _hv2CountUp(el, destino){
   }
   requestAnimationFrame(paso);
 }
+var _pulsoAsesorTurno = 0;   // [v1.73.38]
 async function actualizarPulsoHome(){
   // [v1.10.44] El pulso se adapta al ROL. El contador local "cotizaste hoy"
   // solo tiene sentido para un ASESOR (él cotiza). Un regional/gerente/director
@@ -4643,10 +4644,19 @@ async function actualizarPulsoHome(){
     if(lblEl){ lblEl.textContent = 'cotizaste hoy'; }
     if(itemEl){ itemEl.style.cursor = ''; itemEl.onclick = null; }
     var cotHoy = 0;
+    // [v1.73.38] Lo que cotizó en TODOS sus dispositivos (Firestore), no solo en este.
+    // Con tope de 1.5 s: sin red o lento se queda el contador de este dispositivo.
+    var diasSrv = null;
+    var miTurno = ++_pulsoAsesorTurno;   // si entra otra actualización mientras se lee, gana la última
     try{
-      if(typeof contarCotizacionesHoy === 'function'){
-        cotHoy = contarCotizacionesHoy() || 0;
+      if(typeof leerMiConteo === 'function'){
+        diasSrv = await Promise.race([leerMiConteo(), new Promise(function(r){ setTimeout(function(){ r(null); }, 1500); })]);
       }
+    }catch(e){ diasSrv = null; }
+    if(miTurno !== _pulsoAsesorTurno) return;
+    try{
+      if(typeof cotizacionesHoyDelAsesor === 'function') cotHoy = cotizacionesHoyDelAsesor(diasSrv) || 0;
+      else if(typeof contarCotizacionesHoy === 'function') cotHoy = contarCotizacionesHoy() || 0;
     }catch(e){ cotHoy = 0; }
     _hv2CountUp(numEl, cotHoy);
     // Meta del día: base 10 para asesor. La barra muestra el avance.
@@ -4666,7 +4676,7 @@ async function actualizarPulsoHome(){
     if(lblEl){ lblEl.textContent = 'cotizaste hoy'; }
     // Racha de actividad
     if(rachaEl){
-      var racha = (typeof calcularRacha==='function') ? calcularRacha() : 0;
+      var racha = (typeof calcularRacha==='function') ? calcularRacha(diasSrv) : 0;   // [v1.73.38] todos sus dispositivos
       var txt = document.getElementById('hv2-racha-txt');
       if(racha >= 2){
         rachaEl.style.display = '';
@@ -5449,9 +5459,12 @@ function registrarDiaActivo(){
     }
   }catch(e){}
 }
-function calcularRacha(){
+// [v1.73.38] diasServidor (opcional) = {fecha: n} del conteo del asesor en Firestore:
+// los días en que cotizó desde CUALQUIER dispositivo cuentan para la racha.
+function calcularRacha(diasServidor){
   try{
     const dias=_leerDiasActivos();
+    Object.keys(diasServidor||{}).forEach(function(f){ if((diasServidor[f]||0)>0) dias.push(f); });
     if(!dias.length) return 0;
     const set={};
     dias.forEach(function(f){ set[f]=true; });
@@ -5481,6 +5494,62 @@ function calcularRacha(){
 // misma función `_kResumen` para que las claves coincidan al leer.
 function _kResumen(s){
   return String(s||'').replace(/[\/\.\[\]\$#\*~`]/g,'_').replace(/\s+/g,'_');
+}
+
+// [v1.73.38] LAS COTIZACIONES SON DEL USUARIO, NO DEL DISPOSITIVO.
+// Antes "cotizaste hoy" y la racha vivían solo en el teléfono donde se cotizó: en
+// otro dispositivo el asesor veía 0. Ahora cada cotización suma también a un
+// documento del asesor, /resumenes/asesor_{ATTUID} = {tipo, attuid, dias:{fecha:n}},
+// en la misma transacción que la cotización (y se resta igual si se cancela).
+// Vive en /resumenes porque sus reglas ya permiten leer y escribir (como uso_ y
+// prerregistro): no hay que cambiar reglas. Es un documento chico: leerlo en el
+// Home cuesta 1 lectura, no el resumen del día entero.
+function _docConteoAsesor(attuid){ return 'asesor_' + _kResumen(String(attuid||'').toUpperCase()); }
+function _conteoAsesorCambios(item, n){
+  var u={dias: {[item.fecha]: firestoreFns.increment(n)}};
+  if(n > 0){ u.tipo='asesor'; u.attuid=String(item.attuid||'').toUpperCase(); }
+  return u;
+}
+// Tienda, región y nombre con que se cuenta: los del registro del colaborador en
+// /empleados, no los de la sesión guardada en ESE dispositivo (que puede ser de
+// otra tienda si lo cambiaron y ese teléfono no se ha actualizado). Si el registro
+// no se pudo leer o viene vacío, se queda lo de la sesión.
+function _cotConPerfilVigente(item, emp){
+  if(!emp) return item;
+  var out=Object.assign({}, item);
+  if(emp.tienda) out.tienda=String(emp.tienda);
+  if(emp.region) out.region=String(emp.region);
+  if(emp.nombre) out.nombre=String(emp.nombre);
+  return out;
+}
+// Lee el conteo del asesor en Firestore: {fecha: n}, o null si no se pudo leer.
+async function leerMiConteo(){
+  try{
+    if(!asesorData || !asesorData.attuid) return null;
+    await loadFirebase();
+    if(!firestoreDB || !firestoreFns) return null;
+    var snap=await firestoreFns.getDoc(firestoreFns.doc(firestoreDB,'resumenes',_docConteoAsesor(asesorData.attuid)));
+    if(!snap || !snap.exists()) return {};
+    var d=snap.data()||{};
+    return (d.dias && typeof d.dias==='object') ? d.dias : {};
+  }catch(e){
+    console.warn('[leerMiConteo]', e && e.message);
+    return null;
+  }
+}
+// "Cotizaste hoy" en todos sus dispositivos: lo de Firestore + lo que este equipo
+// tiene en cola sin subir. Nunca menos que el contador local de este equipo (cubre
+// el día del cambio, con cotizaciones de antes que solo están aquí, y sin red).
+function cotizacionesHoyDelAsesor(diasServidor){
+  var local=contarCotizacionesHoy()||0;
+  if(!diasServidor) return local;
+  var hoy=_hoyISO(), att=String((asesorData&&asesorData.attuid)||'').toUpperCase(), pend=0;
+  try{
+    getColaCotizaciones().forEach(function(it){
+      if(it && it.fecha===hoy && String(it.attuid||'').toUpperCase()===att) pend++;
+    });
+  }catch(e){}
+  return Math.max(local, (diasServidor[hoy]||0) + pend);
 }
 
 // [v1.73.37] TIENDAS EN LOS CONTEOS. Cada cotización se cuenta bajo el nombre de
@@ -5652,11 +5721,19 @@ async function persistirCotizacion(item, canal){
   // Estructura: contadores planos para top regiones / tiendas / asesores / equipos / planes
   // y un total global del día. Esto evita leer miles de cotizaciones al ver el dashboard.
   const resRef=firestoreFns.doc(firestoreDB,'resumenes', item.fecha);
+  // [v1.73.38] Registro del colaborador (tienda/región vigentes) y su conteo propio.
+  const empRef=item.attuid ? firestoreFns.doc(firestoreDB,'empleados', String(item.attuid).toUpperCase()) : null;
+  const miRef=item.attuid ? firestoreFns.doc(firestoreDB,'resumenes', _docConteoAsesor(item.attuid)) : null;
+  let tiendaContada=null;
 
   await firestoreFns.runTransaction(firestoreDB, async function(tx){
     const cotSnap=await tx.get(cotRef);
+    const empSnap=empRef ? await tx.get(empRef) : null;
     const yaExiste=cotSnap.exists();
     let nuevoCanalImagen, nuevoCanalTexto, esPrimerRegistro;
+    // [v1.73.38] Se cuenta en la tienda del colaborador, cotice desde donde cotice.
+    const real=_cotConPerfilVigente(item, (empSnap && empSnap.exists()) ? (empSnap.data()||null) : null);
+    tiendaContada=real.tienda;
 
     // [v1.10.33 BUG FIX] La decisión de incrementar contadores YA NO depende de
     // "si el doc existe" — depende de una marca explícita `contabilizada`.
@@ -5680,6 +5757,9 @@ async function persistirCotizacion(item, canal){
       nuevoCanalTexto=old.canalTexto || (canal==='texto');
       tx.set(cotRef, {
         ...old,
+        // [v1.73.38] Si se cuenta ahora, el documento guarda con qué tienda se contó
+        // (al revertir se resta de la misma).
+        ...(esPrimerRegistro ? {tienda: real.tienda, region: real.region, nombre: real.nombre, conteoAsesor: true} : {}),
         canalImagen: nuevoCanalImagen,
         canalTexto: nuevoCanalTexto,
         canal: (old.canalImagen||canal==='imagen') && (old.canalTexto||canal==='texto') ? 'multi' : canal,
@@ -5687,10 +5767,11 @@ async function persistirCotizacion(item, canal){
       });
     } else {
       tx.set(cotRef, {
-        ...item,
+        ...real,
         canalImagen: canal==='imagen',
         canalTexto: canal==='texto',
         contabilizada: true, // [v1.10.33] se va a contar en esta misma transacción
+        conteoAsesor: true,  // [v1.73.38] también sumó al conteo del asesor
         serverAt: firestoreFns.serverTimestamp()
       });
     }
@@ -5699,9 +5780,16 @@ async function persistirCotizacion(item, canal){
       // Incrementar contadores en /resumenes/{fecha}. Firestore con set + merge
       // crea el camino completo y los increment() se aplican a las hojas.
       // [v1.73.34] Los arma _resumenCambios (+1), la misma que los resta al revertir.
-      tx.set(resRef, _resumenCambios(item, 1), {merge:true});
+      tx.set(resRef, _resumenCambios(real, 1), {merge:true});
+      // [v1.73.38] Y al conteo del asesor, el que ve en cualquier dispositivo.
+      if(miRef) tx.set(miRef, _conteoAsesorCambios(real, 1), {merge:true});
     }
   });
+  // [v1.73.38] Si la sesión de este dispositivo traía otra tienda, se pone al día.
+  if(tiendaContada && typeof asesorData!=='undefined' && asesorData && String(asesorData.attuid||'').toUpperCase()===String(item.attuid||'').toUpperCase()
+     && tiendaContada!==(asesorData.tienda||asesorData.sucursal||'') && typeof revalidarAccesoSesion==='function'){
+    revalidarAccesoSesion();
+  }
 }
 
 // [v1.73.34] Contadores de /resumenes/{fecha} que mueve UNA cotización: n = 1 al
@@ -14452,6 +14540,10 @@ function revertirCotizacionEncolada(cotizacionId){
           const data = snap.data();
           if(data.fecha && data.contabilizada === true){
             tx.set(firestoreFns.doc(firestoreDB, 'resumenes', data.fecha), _resumenCambios(data, -1), {merge: true});
+            // [v1.73.38] También del conteo del asesor, si sumó ahí.
+            if(data.conteoAsesor === true && data.attuid){
+              tx.set(firestoreFns.doc(firestoreDB, 'resumenes', _docConteoAsesor(data.attuid)), _conteoAsesorCambios(data, -1), {merge: true});
+            }
           }
           tx.delete(docRef);
           return true;
