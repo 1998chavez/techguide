@@ -1362,7 +1362,14 @@ async function cancelar(nav, base) {
     window.registrarCotizacion = function (canal, opc) { window.__regs.push(opc && opc.payload ? opc.payload.id : null); return reg.apply(this, arguments); };
     window.revertirCotizacionEncolada = function (id) { window.__rev.push(id); return rev.apply(this, arguments); };
     window.__modoShare = 'cancelar';
-    const share = async () => { if (window.__modoShare === 'cancelar') throw new DOMException('cancelado', 'AbortError'); };
+    // [v1.73.41] 'honor': el sistema avisa "cancelado" aunque la app sí se fue a WhatsApp
+    // (antes o justo después del aviso: 'honor' / 'honorTarde').
+    const vis = (v) => { Object.defineProperty(document, 'visibilityState', { value: v, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); };
+    const share = async () => {
+      if (window.__modoShare === 'cancelar') throw new DOMException('cancelado', 'AbortError');
+      if (window.__modoShare === 'honor') { vis('hidden'); await new Promise((r) => setTimeout(r, 300)); vis('visible'); throw new DOMException('cancelado', 'AbortError'); }
+      if (window.__modoShare === 'honorTarde') { setTimeout(() => vis('hidden'), 400); setTimeout(() => vis('visible'), 900); throw new DOMException('cancelado', 'AbortError'); }
+    };
     Object.defineProperty(navigator, 'share', { value: share, configurable: true });
     Object.defineProperty(navigator, 'canShare', { value: () => true, configurable: true });
   });
@@ -1384,7 +1391,8 @@ async function cancelar(nav, base) {
   await p.evaluate(() => cotSendImage());
   await p.waitForSelector('#flyer-preview-container img', { timeout: 20000 });
   await p.waitForFunction(() => !document.getElementById('flyer-share-btn').disabled, null, { timeout: 8000 });
-  await p.locator('#flyer-share-btn').click(); await p.waitForTimeout(600);
+  await p.locator('#flyer-share-btn').click();
+  await p.waitForFunction(() => window.__rev.length === 1, null, { timeout: 9000 });   // [v1.73.41] se decide a los 2 s
   r = await p.evaluate(() => ({ regs: window.__regs.slice(), rev: window.__rev.slice() }));
   chk('imagen cancelada: revierte el id que registró', r.regs.length === 1 && r.regs[0] && r.rev[0] === r.regs[0], r);
   chk('imagen cancelada: sale de la cola', !(await enCola(r.regs[0])));
@@ -1397,16 +1405,35 @@ async function cancelar(nav, base) {
   chk('imagen compartida: se registra una vez y no se revierte', r.regs.length === 1 && r.rev.length === 0, r);
   chk('imagen compartida: queda en la cola para subir', await enCola(r.regs[0]));
   chk('imagen compartida: cierra la vista previa', await p.evaluate(() => !document.getElementById('flyer-preview-overlay').classList.contains('show')));
+  // 3b) [v1.73.41] Honor: avisa "cancelado" pero la app sí salió a WhatsApp → se queda contada
+  for (const modo of ['honor', 'honorTarde']) {
+    await p.evaluate((m) => { window.__regs = []; window.__rev = []; window.__modoShare = m; cotSendImage(); }, modo);
+    await p.waitForSelector('#flyer-preview-overlay.show #flyer-preview-container img', { timeout: 20000 });
+    await p.waitForFunction(() => !document.getElementById('flyer-share-btn').disabled, null, { timeout: 8000 });
+    await p.waitForTimeout(3200);
+    await p.locator('#flyer-share-btn').click(); await p.waitForTimeout(3000);
+    r = await p.evaluate(() => ({ regs: window.__regs.slice(), rev: window.__rev.slice(), abierta: document.getElementById('flyer-preview-overlay').classList.contains('show') }));
+    chk(modo + ': "cancelado" tras irse a WhatsApp: no se revierte', r.regs.length === 1 && r.rev.length === 0, r);
+    chk(modo + ': sigue en la cola para subir', await enCola(r.regs[0]));
+    chk(modo + ': se cierra la vista previa como al compartir', r.abierta === false, r);
+  }
+  // 3c) Texto con el mismo caso
+  await p.evaluate(() => { window.__regs = []; window.__rev = []; window.__modoShare = 'honor'; openCotModal(); cotSetTipo('POSPAGO'); }); await p.waitForTimeout(3300);
+  await p.locator('#cot-overlay button[onclick="cotSend()"]').click();
+  await p.waitForFunction(() => window.__regs.length === 1, null, { timeout: 9000 }); await p.waitForTimeout(3000);
+  r = await p.evaluate(() => ({ regs: window.__regs.slice(), rev: window.__rev.slice() }));
+  chk('texto: "cancelado" tras irse a WhatsApp: no se revierte', r.regs.length === 1 && r.rev.length === 0, r);
   // 4) Servicio por imagen, cancelado
   await p.evaluate(() => { window.__regs = []; window.__rev = []; window.__modoShare = 'cancelar'; elegirPlataforma('servicio'); svElegirPlan('lite3'); });
   await p.evaluate(() => svEnviarImagen());
   await p.waitForSelector('#flyer-preview-container img', { timeout: 20000 });
   await p.waitForFunction(() => !document.getElementById('flyer-share-btn').disabled, null, { timeout: 8000 });
-  await p.locator('#flyer-share-btn').click(); await p.waitForTimeout(600);
+  await p.locator('#flyer-share-btn').click();
+  await p.waitForFunction(() => window.__rev.length === 1, null, { timeout: 9000 });
   r = await p.evaluate(() => ({ regs: window.__regs.slice(), rev: window.__rev.slice() }));
   chk('servicio cancelado: revierte el id que registró', r.regs.length === 1 && /_SERVICIO_lite3_/.test(r.regs[0] || '') && r.rev[0] === r.regs[0], r);
   chk('servicio cancelado: sale de la cola', !(await enCola(r.regs[0])));
-  chk('"cotizaste hoy" solo sube con la imagen que sí se compartió', await hoyIgual(1));
+  chk('"cotizaste hoy" solo sube con las que sí se enviaron (1 compartida + 2 Honor + 1 texto Honor)', await hoyIgual(4));
   chk('sin errores de página (cancelar)', p.errores.length === 0, p.errores);
   await ctx.close();
 }

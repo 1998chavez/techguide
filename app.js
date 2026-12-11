@@ -2893,24 +2893,31 @@ async function enviarCotizacionTexto(msg, cotizacionId, hasCRM){
   
   // Si el dispositivo soporta navigator.share con texto, usarlo (Android/iOS modernos)
   if(navigator.share){
+    const vig = _vigilarSalidaDeApp();   // [v1.73.41]
     try{
       await navigator.share({
         title: 'Cotización Prime MX',
         text: msg
       });
+      vig.soltar();
       // Share exitoso: la cotización ya está encolada/persistiéndose
       return;
     }catch(e){
       // Si el asesor canceló el selector, NO contar la cotización
+      // [v1.73.41] ...salvo que haya salido a otra app: entonces sí lo envió.
       if(e.name === 'AbortError'){
-        if(cotizacionId && typeof revertirCotizacionEncolada === 'function'){
-          revertirCotizacionEncolada(cotizacionId);
-        }
-        if(hasCRM && typeof cancelScheduledModal === 'function'){
-          cancelScheduledModal();
-        }
+        _decidirCancelacion(vig, function(compartio){
+          if(compartio) return;
+          if(cotizacionId && typeof revertirCotizacionEncolada === 'function'){
+            revertirCotizacionEncolada(cotizacionId);
+          }
+          if(hasCRM && typeof cancelScheduledModal === 'function'){
+            cancelScheduledModal();
+          }
+        });
         return;
       }
+      vig.soltar();
       // Otro error (no AbortError): caer al fallback wa.me
       console.warn('[enviarCotizacionTexto] navigator.share falló, fallback:', e.message);
     }
@@ -14449,12 +14456,14 @@ async function shareFlyerImage(){
       console.warn('[registrarCotizacion imagen pre-share] error:', e);
     });
     
+    const vig = _vigilarSalidaDeApp();   // [v1.73.41]
     try{
       await navigator.share({
         files: [file],
         title: 'Cotización Prime MX',
         text: 'Cotización para ' + (cotState.device.name || 'tu equipo')
       });
+      vig.soltar();
       // Share exitoso → la cotización ya está encolada/persistiéndose, todo bien
       closeFlyerPreview();
       // El listener visibilitychange ya está armado; al regresar abrirá el modal
@@ -14462,13 +14471,22 @@ async function shareFlyerImage(){
     }catch(e){
       // [v1.10.15] Usuario canceló el share → REVERTIR la cotización encolada
       // para no contar una cotización que el cliente nunca recibió.
+      // [v1.73.41] Si salió a otra app, sí la envió: se queda contada y se cierra
+      // la vista previa, igual que cuando el sistema avisa que se compartió.
       if(e.name === 'AbortError'){
-        if(cotizacionId){
-          revertirCotizacionEncolada(cotizacionId);
-        }
-        if(_hasCRM) cancelScheduledModal();
+        _decidirCancelacion(vig, function(compartio){
+          if(compartio){
+            if(document.getElementById('flyer-preview-overlay').classList.contains('show') && _flyerModo === 'cot') closeFlyerPreview();
+            return;
+          }
+          if(cotizacionId){
+            revertirCotizacionEncolada(cotizacionId);
+          }
+          if(_hasCRM) cancelScheduledModal();
+        });
         return;
       }
+      vig.soltar();
       // Cualquier otro error: cancelar modal pero la cotización SÍ se cuenta
       // (porque algo intermedio falló, no fue cancelación deliberada del asesor)
       if(_hasCRM) cancelScheduledModal();
@@ -14504,6 +14522,35 @@ async function shareFlyerImage(){
 // [v1.10.15] Revertir una cotización encolada (cuando el asesor cancela el share).
 // Saca el item de la cola local en localStorage e intenta también borrar el doc
 // de Firestore si ya alcanzó a crearse (best-effort, sin bloquear).
+// [v1.73.41] ¿CANCELÓ O SÍ COMPARTIÓ? En algunos Android el sistema le avisa al
+// navegador "cancelado" (AbortError) aunque el asesor sí eligió WhatsApp y envió
+// (visto en un Honor con "Honor Share": la ejecutiva envió la imagen, regresó y la
+// vista previa seguía abierta y su "cotizaste hoy" en 0). Desde v1.73.34 ese aviso
+// borraba la cotización. Ahora, si mientras el selector estaba abierto TechGuide
+// pasó a segundo plano (se fue a WhatsApp u otra app), se toma como ENVIADA y se
+// cuenta; solo se revierte cuando el selector se cerró sin salir de TechGuide.
+// Se decide 2 s después del aviso porque puede llegar antes de que la app pase a
+// segundo plano; con la app en segundo plano el reloj se detiene y se decide al
+// regresar. Si el sistema cierra la app antes, la cotización queda contada.
+const SHARE_DECISION_MS = 2000;
+function _vigilarSalidaDeApp(){
+  let salio = document.visibilityState === 'hidden';
+  const f = function(){ if(document.visibilityState === 'hidden') salio = true; };
+  document.addEventListener('visibilitychange', f);
+  return {
+    salio: function(){ return salio || document.visibilityState === 'hidden'; },
+    soltar: function(){ document.removeEventListener('visibilitychange', f); }
+  };
+}
+// Tras un AbortError: cb(true) si sí se compartió (salió de la app), cb(false) si canceló.
+function _decidirCancelacion(vig, cb){
+  setTimeout(function(){
+    const compartio = vig.salio();
+    vig.soltar();
+    try{ cb(compartio); }catch(e){ console.warn('[compartir] decisión:', e); }
+  }, SHARE_DECISION_MS);
+}
+
 function revertirCotizacionEncolada(cotizacionId){
   if(!cotizacionId) return;
   // [v1.73.37] Bajar también el "cotizaste hoy" del asesor (solo si esta cotización
@@ -14949,15 +14996,25 @@ async function svCompartirImagen(){
   if(navigator.canShare && navigator.canShare({ files: [file] })){
     registrada = true;
     registrarCotizacion('imagen', opc).catch(function(e){ console.warn('[servicio imagen] registro:', e); });
+    const vig = _vigilarSalidaDeApp();   // [v1.73.41]
     try{
       await navigator.share({ files: [file], title: 'Cotización Prime MX', text: 'Cotización ' + c.plan.nombre });
+      vig.soltar();
       closeFlyerPreview();
       return;
     }catch(e){
       if(e && e.name === 'AbortError'){
-        if(payload) revertirCotizacionEncolada(payload.id);
+        // [v1.73.41] Si salió a otra app, sí la envió (ver _vigilarSalidaDeApp).
+        _decidirCancelacion(vig, function(compartio){
+          if(compartio){
+            if(document.getElementById('flyer-preview-overlay').classList.contains('show') && _flyerModo === 'servicio') closeFlyerPreview();
+            return;
+          }
+          if(payload) revertirCotizacionEncolada(payload.id);
+        });
         return;
       }
+      vig.soltar();
     }
   }
   // Sin share del sistema (escritorio) o falló: se descarga.
