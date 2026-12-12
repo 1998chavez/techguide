@@ -237,11 +237,32 @@ test('campaña: los de CAMPANA_FUERA no salen aunque sean NPI', () => {
   assert.deepEqual(plano(ctx.campanaEquipos().map((x) => x.id)), ['npidos']);
 });
 
-// [v1.73.13] Con el Find X10 (NPI más caro) la campaña abre con él y sigue el Reno 16.
-test('catálogo real: la campaña abre con el Find X10, sigue el Reno 16 y ya no trae el S26 FE', () => {
-  const ids = cargar().campanaEquipos().map((x) => x.id);
-  assert.deepEqual(plano(ids.slice(0, 2)), ['opfindx10', 'opreno16']);
+// [v1.73.42] 12-dic: la portada del Find X10 cambia por el iPhone 15 en Black y Platino.
+test('catálogo real: la campaña abre con el iPhone 15 en Black y Platino a 36, sigue el Reno 16, sin Find X10 ni S26 FE', () => {
+  const r = plano(cargar().campanaEquipos());
+  const ids = r.map((x) => x.id);
+  assert.deepEqual(ids.slice(0, 2), ['ip15', 'opreno16']);
+  assert.equal(ids.includes('opfindx10'), false);
   assert.equal(ids.includes('ss26fe'), false);
+  assert.equal(r[0].os, 'ios');
+  assert.deepEqual([r[0].a.plan, r[0].a.plazo, r[0].a.promo, r[0].b.plan, r[0].b.plazo, r[0].b.promo], ['Black', 36, 8978.87, 'Platino', 36, 7758.34]);
+  assert.deepEqual([r[0].a.eng, r[0].b.eng], [4489, 3879]);
+  assert.ok(r.slice(1).every((x) => x.os === 'android' && x.a.plan === 'Plata' && x.b.plan === 'Oro'));
+});
+
+test('portada de la campaña: va primero con sus planes; si vence o se oculta, no sale', () => {
+  const arma = (vig, ocultar) => cargar({ extra: (c) => {
+    soloEstos(c);
+    equipo(c, { id: 'npiuno', name: 'Npi Uno', contado: 20000, precios: () => 4000, status: 'NPI' });
+    equipo(c, { id: 'ipport', name: 'iPhone Portada', contado: 17000, precios: (p) => (p === 'Black' ? 9000 : 8000), status: 'RESURTIBLE', os: 'ios', vig });
+    c.CAMPANA_PORTADA = { id: 'ipport', planes: ['Black', 'Platino'], plazo: 36 };
+    if (ocultar) c.OCULTOS = ['ipport'];
+  } });
+  const r = plano(arma('indefinido').campanaEquipos());
+  assert.deepEqual(r.map((x) => x.id), ['ipport', 'npiuno']);
+  assert.deepEqual([r[0].a.plan, r[0].b.plan, r[0].a.promo, r[0].b.promo, r[0].os], ['Black', 'Platino', 9000, 8000, 'ios']);
+  assert.deepEqual(plano(arma(AYER).campanaEquipos().map((x) => x.id)), ['npiuno']);
+  assert.deepEqual(plano(arma('indefinido', true).campanaEquipos().map((x) => x.id)), ['npiuno']);
 });
 
 test('vigLargo', () => {

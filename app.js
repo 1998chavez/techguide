@@ -656,7 +656,24 @@ function campanaEquipos(){
     cand.push({d:d, a:a, b:b, c:a.contado});
   });
   cand.sort(function(x, y){ return (y.c - x.c) || _porId(x, y); });
-  return _unoPorModelo(cand);
+  var lista = _unoPorModelo(cand).map(function(x){ x.os = 'android'; return x; });
+  // [v1.73.42] PORTADA: un equipo fijo al frente, con sus propios planes y plazo
+  // (CAMPANA_PORTADA en catalog.js; 12-dic: iPhone 15 en Black y Platino a 36).
+  // Si vence, se oculta o le falta precio en alguno de los dos planes, no sale y
+  // la campaña sigue como siempre.
+  var po = (typeof CAMPANA_PORTADA !== 'undefined') ? CAMPANA_PORTADA : null;
+  if(po && po.id && isVigent(po.id)){
+    var esIos = CAT.ios.some(function(d){ return d.id === po.id; });
+    var dp = (esIos ? CAT.ios : CAT.android).filter(function(d){ return d.id === po.id; })[0];
+    var pls = po.planes || ['Plata', 'Oro'], pz = po.plazo || 36;
+    var pa = dp ? ofertaPlan(po.id, pls[0], pz) : null, pb = dp ? ofertaPlan(po.id, pls[1], pz) : null;
+    if(dp && pa && pb){
+      var kp = modeloBase(dp.name);
+      lista = [{id:dp.id, nombre:dp.name, capacidad:dp.storage || '', contado:pa.contado, a:pa, b:pb, os:esIos ? 'ios' : 'android'}]
+        .concat(lista.filter(function(x){ return modeloBase(x.nombre) !== kp; }));
+    }
+  }
+  return lista;
 }
 // [v1.73.14] AJUSTADOS A CRÉDITO. Crédito condiciona a equipos con 50% de
 // descuento o menos: Android vigentes cuyo descuento EXACTO es de 50% o menos
@@ -820,13 +837,13 @@ function fotoHTML(id){
   if(src) return '<img data-img-id="'+id+'" src="'+src+'" alt="">';
   return '<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#8492A3" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10 18.5h4"/></svg>';
 }
-function columnaPlanHTML(of, variante){
+function columnaPlanHTML(of, variante, pxNombre){
   var v=planVis(of.plan), m=fmtMoneda(of.promo), eng='$'+of.eng.toLocaleString('es-MX');
   var precio=of.incluido?'<span class="hv3-incl">INCLUIDO</span>':'<span class="hv3-precio">'+m.ent+'<small>'+m.dec+'</small></span>';
   if(variante==='reco'){
     return '<div class="hv3-col hv3-col-reco '+v.cls+'">'+wordmarkHTML(of.plan,14)+precio+'<span class="hv3-pct">-'+of.pct+'%</span><span class="hv3-eng">Enganche máx <b>'+eng+'</b></span></div>';
   }
-  return '<div class="hv3-col hv3-col-camp '+v.cls+'">'+wordmarkHTML(of.plan,30)+'<span class="hv3-info">'+v.gb+' GB | $'+v.renta.toLocaleString('es-MX')+'</span><span class="hv3-plazo">a '+of.plazo+' meses</span>'+precio
+  return '<div class="hv3-col hv3-col-camp '+v.cls+'">'+wordmarkHTML(of.plan,pxNombre||30)+'<span class="hv3-info">'+v.gb+' GB | $'+v.renta.toLocaleString('es-MX')+'</span><span class="hv3-plazo">a '+of.plazo+' meses</span>'+precio
     +'<div class="hv3-antes-row"><span class="hv3-antes">Antes $'+of.contado.toLocaleString('es-MX')+'</span>'+(of.pct>0?selloHTML(of.pct,44):'')+'</div>'
     +'<span class="hv3-eng">Enganche máx: <b>'+eng+'</b></span>'
     +'<span class="hv3-eng">Mensualidad: <b>$'+mensualidadMax(of.promo, of.contado, v.renta, of.plazo).toLocaleString('es-MX')+'</b></span></div>';
@@ -839,10 +856,14 @@ function initCampana(){
   var h='<div class="hv3-camp-track">';
   lista.forEach(function(x){
     var vg=vigLargo(x.id);
-    h+='<article class="hv3-camp-card" onclick="abrirMomento(\'android\',\''+x.id+'\',\'Plata\',36)">';
+    // [v1.73.42] Abre la ficha en el plan y plazo de la tarjeta (la portada puede ser iPhone, en Black).
+    h+='<article class="hv3-camp-card" onclick="abrirMomento(\''+(x.os||'android')+'\',\''+x.id+'\',\''+x.a.plan+'\','+x.a.plazo+')">';
     h+='<div class="hv3-camp-name"><b>'+x.nombre+'</b>'+(x.capacidad?'<span>'+x.capacidad+'</span>':'')+checkHTML(18)+ptsPastilla(x.id)+'</div>';
     h+='<div class="hv3-camp-foto">'+fotoHTML(x.id)+'</div>';
-    h+='<div class="hv3-cols">'+columnaPlanHTML(x.a,'camp')+columnaPlanHTML(x.b,'camp')+'</div>';
+    // [v1.73.42] Nombre de plan largo (PLATINO) no cabe a 30 px en 360 px de ancho:
+    // las dos columnas bajan juntas a 25 px para que se vean del mismo tamaño.
+    var pxN = Math.max(x.a.plan.length, x.b.plan.length) > 5 ? 25 : 30;
+    h+='<div class="hv3-cols">'+columnaPlanHTML(x.a,'camp',pxN)+columnaPlanHTML(x.b,'camp',pxN)+'</div>';
     h+='<div class="hv3-camp-pie"><span class="hv3-vig'+(vg.ultimo?' urg':'')+'">'+vg.txt+'</span>';
     h+='<span class="hv3-seguro">'+ICO_ESCUDO+'Protégelo por sólo $'+getSeguroPrice(x.contado)+' al mes</span></div>';
     h+='</article>';
@@ -2533,8 +2554,8 @@ function _bloqueSugerenciaPlan(){
   // [v1.11.63] Lo que el cambio de plan le deja AL ASESOR. El incentivo de
   // equipo NO paga abajo de Azul 3: subir de Azul 2 a Azul 3 desbloquea el bono
   // de marca completo. [v1.73.7] El bono de marca ahora es en puntos.
-  const _cAct = getPlanCommission(cotState.plan) + getEquipmentIncentive(cotState.device.id, cotState.plan);
-  const _cNew = getPlanCommission(s.plan) + getEquipmentIncentive(cotState.device.id, s.plan);
+  const _cAct = getPlanCommission(cotState.plan, cotState.device.id, cotState.tipo) + getEquipmentIncentive(cotState.device.id, cotState.plan);   // [v1.73.42]
+  const _cNew = getPlanCommission(s.plan, cotState.device.id, cotState.tipo) + getEquipmentIncentive(cotState.device.id, s.plan);
   const _dif = _cNew - _cAct;
   let h = '';
   h += '<div class="plan-upsell ct-up">';
@@ -2602,6 +2623,10 @@ function renderCommission(){
   // [v1.73.19] Plan sin comisión en el esquema (Platino +): se marca "—", no $0.
   const _sinEsquema = typeof PLAN_COMMISSION !== 'undefined' && !(cotState.plan in PLAN_COMMISSION);
   h += '<div class="comm-row"><span class="comm-row-label">Plan ' + cotState.plan + '</span><span class="comm-row-amount">' + (_sinEsquema ? '—' : '$' + fmx(c.plan)) + '</span></div>';
+  // [v1.73.42] Por qué sale $0: iPhone en pospago comisiona de Black para arriba.
+  if(!_sinEsquema && _iphoneSinComision(cotState.device.id, cotState.plan, cotState.tipo)){
+    h += '<div class="comm-row"><span class="comm-row-label" style="font-size:11px;color:var(--label3);font-style:italic">iPhone en pospago comisiona desde plan Black</span><span></span></div>';
+  }
   
   // [v1.73.7] Incentivo de marca en PUNTOS: renglón aparte, no suma al total en pesos.
   const _pts = puntosEquipo(cotState.device.id, cotState.plan);
@@ -3159,7 +3184,18 @@ function closeBrandInfo(){
 
 
 
-function getPlanCommission(planName){
+// [v1.73.42] iPhone en POSPAGO: en estos planes (abajo de Black) ya no paga
+// comisión de plan (Diego, 12-dic). De Black para arriba sigue igual; renovación
+// y Android, sin cambio. Sin tipo elegido todavía, se muestra la de siempre.
+var IPHONE_POSPAGO_SIN_COMISION = ['Azul 1','Azul 2','Azul 3','Plata','Oro'];
+function _esIphone(deviceId){
+  return !!deviceId && CAT.ios.some(function(d){ return d.id === deviceId; });
+}
+function _iphoneSinComision(deviceId, planName, tipo){
+  return tipo === 'POSPAGO' && _esIphone(deviceId) && IPHONE_POSPAGO_SIN_COMISION.indexOf(planName) >= 0;
+}
+function getPlanCommission(planName, deviceId, tipo){
+  if(_iphoneSinComision(deviceId, planName, tipo)) return 0;
   return PLAN_COMMISSION[planName] || 0;
 }
 
@@ -3230,7 +3266,7 @@ function getBonoValor(planName){
 
 function calculateTotalCommission(state){
   if(!state || !state.plan || !state.device) return null;
-  const planComm = getPlanCommission(state.plan);
+  const planComm = getPlanCommission(state.plan, state.device.id, state.tipo);   // [v1.73.42]
   const eqIncentive = getEquipmentIncentive(state.device.id, state.plan);
   const accComm = getAccessoriesCommission(typeof cartAcc !== 'undefined' ? cartAcc : [], state.plan);
   
@@ -3251,7 +3287,8 @@ function calculateTotalCommission(state){
     accessoriesOtras: accComm.otras,
     accessoriesIncentives: accComm.incentives,
     // El bono NO entra al total: solo se cobra si la tienda llega al 100%.
-    bonoValor: getBonoValor(state.plan),
+    // [v1.73.42] Venta sin comisión (iPhone pospago abajo de Black) tampoco trae bono.
+    bonoValor: _iphoneSinComision(state.device.id, state.plan, state.tipo) ? 0 : getBonoValor(state.plan),
     seguro: seguroComm,
     control: controlComm,
     total: planComm + eqIncentive + accComm.total + seguroComm + controlComm
