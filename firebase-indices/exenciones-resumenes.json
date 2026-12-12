@@ -1,0 +1,16 @@
+{
+  "_nota": "Campos de /resumenes que NO necesitan índice: nada filtra ni ordena por ellos (los documentos se leen por id). Cada campo de aquí, con todo lo que tiene adentro, sale de los índices automáticos de Firestore. tests/indices.test.js revisa que estén todos los mapas que escribe la app.",
+  "coleccion": "resumenes",
+  "campos": [
+    "region", "tienda", "tiendaRegion",
+    "asesor", "asesorMeta", "asesorTienda",
+    "plan", "planTienda",
+    "porHora", "porTiendaHora",
+    "equipo", "equipoMeta", "equipoTienda",
+    "servicioTienda",
+    "portabilidadTienda", "seguroTienda", "controlTienda", "accesoriosTienda",
+    "accesoriosTop", "accesoriosMeta", "accesoriosTopTienda",
+    "tipoOp", "tipoOpRegion", "tipoOpTienda",
+    "total", "dias", "codigos", "mensajes"
+  ]
+}
