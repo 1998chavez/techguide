@@ -81,3 +81,31 @@ test('sin red no se registra error (no es un rechazo de Firestore)', async () =>
   await ctx.flushColaCotizaciones();
   assert.equal(escrito.length, 0);
 });
+
+// [v1.73.43] Cada "cancelado" que avisa el teléfono queda contado por modelo en
+// /resumenes/errores_{fecha}: cancelados (se descontó) o abortSalio (avisó
+// cancelado pero se fue a otra app: se dejó contada). Así se ve en qué teléfonos
+// se están descontando cotizaciones.
+test('el aviso de "cancelado" queda registrado por modelo, se haya descontado o no', async () => {
+  const escrito = [];
+  const timers = [];
+  const ctx = { console: { log() {}, warn() {} }, Date, String, Object,
+    navigator: { onLine: true, userAgent: 'Mozilla/5.0 (Linux; Android 10; K) Chrome/131' },
+    document: { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} },
+    firestoreDB: {}, firestoreFns: { doc: (db, col, id) => ({ col, id }), increment: (n) => ({ inc: n }), serverTimestamp: () => 'TS',
+      setDoc: async (ref, data, opt) => { escrito.push({ ref, data: plano(data), opt: plano(opt) }); } },
+    setTimeout: (fn) => timers.push(fn), SHARE_DECISION_MS: 2000, _modeloDiag: 'ALI-NX1' };
+  vm.createContext(ctx);
+  vm.runInContext(['_kResumen', '_hoyISO', '_plataformaDiag', '_diagConteo', '_vigilarSalidaDeApp', '_decidirCancelacion'].map(fnTope).join('\n'), ctx);
+  const res = [];
+  ctx._decidirCancelacion({ salio: () => false, soltar() {} }, (c) => res.push(c));
+  ctx._decidirCancelacion({ salio: () => true, soltar() {} }, (c) => res.push(c));
+  timers.forEach((f) => f());
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(res, [false, true]);
+  const hoy = ctx._hoyISO();
+  assert.deepEqual(escrito.map((w) => [w.ref.col, w.ref.id]), [['resumenes', 'errores_' + hoy], ['resumenes', 'errores_' + hoy]]);
+  assert.deepEqual(escrito[0].data.cancelados, { 'android_ALI-NX1': { inc: 1 } });
+  assert.deepEqual(escrito[1].data.abortSalio, { 'android_ALI-NX1': { inc: 1 } });
+  assert.deepEqual(escrito[0].opt, { merge: true });
+});

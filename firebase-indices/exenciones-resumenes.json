@@ -11,6 +11,6 @@
     "portabilidadTienda", "seguroTienda", "controlTienda", "accesoriosTienda",
     "accesoriosTop", "accesoriosMeta", "accesoriosTopTienda",
     "tipoOp", "tipoOpRegion", "tipoOpTienda",
-    "total", "dias", "codigos", "mensajes"
+    "total", "dias", "codigos", "mensajes", "cancelados", "abortSalio"
   ]
 }

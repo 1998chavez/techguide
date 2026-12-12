@@ -14621,8 +14621,34 @@ function _decidirCancelacion(vig, cb){
   setTimeout(function(){
     const compartio = vig.salio();
     vig.soltar();
+    // [v1.73.43] Diagnóstico: cuántos "cancelado" avisa cada modelo de teléfono y
+    // cuántos se descontaron (cancelados) o se dejaron contados (abortSalio).
+    _diagConteo(compartio ? 'abortSalio' : 'cancelados', _plataformaDiag());
     try{ cb(compartio); }catch(e){ console.warn('[compartir] decisión:', e); }
   }, SHARE_DECISION_MS);
+}
+// [v1.73.43] "android_ALI-NX1", "ios", … El modelo sale de userAgentData (Chrome en
+// Android); el texto del navegador ya no lo trae.
+var _modeloDiag = '';
+try{
+  if(typeof navigator !== 'undefined' && navigator.userAgentData && navigator.userAgentData.getHighEntropyValues){
+    navigator.userAgentData.getHighEntropyValues(['model']).then(function(v){ _modeloDiag = (v && v.model) || ''; }).catch(function(){});
+  }
+}catch(e){}
+function _plataformaDiag(){
+  const ua = String((typeof navigator !== 'undefined' && navigator.userAgent) || '');
+  const so = /iPhone|iPad|iPod/.test(ua) ? 'ios' : (/Android/.test(ua) ? 'android' : 'otro');
+  return _kResumen(so + (_modeloDiag ? '_' + _modeloDiag : '')).slice(0, 60);
+}
+// Suma 1 en /resumenes/errores_{hoy}.{campo}.{clave}. Sin red o con error, se ignora.
+function _diagConteo(campo, clave){
+  try{
+    if(!firestoreDB || !firestoreFns) return;
+    const hoy = _hoyISO();
+    firestoreFns.setDoc(firestoreFns.doc(firestoreDB, 'resumenes', 'errores_' + hoy), {
+      tipo: 'errores', fecha: hoy, [campo]: {[clave || 'sin-dato']: firestoreFns.increment(1)}
+    }, {merge: true}).catch(function(){});
+  }catch(e){}
 }
 
 function revertirCotizacionEncolada(cotizacionId){
