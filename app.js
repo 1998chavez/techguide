@@ -6025,6 +6025,7 @@ async function registrarCotizacion(canal, opc){
   }catch(e){
     console.warn('[Cotización] encolada para reintento:', e.message);
     // Ya está encolada arriba, no necesitamos volver a empujarla.
+    _registrarErrorConteo(payload, e);   // [v1.73.43]
   }
   // [v1.9.13 fix 1] Invalidar cache del dashboard SIEMPRE que se intente cotizar,
   // así la próxima vez que el usuario lo abra fuerza relectura desde Firestore.
@@ -6045,16 +6046,49 @@ async function registrarCotizacion(canal, opc){
   return success;
 }
 
+// [v1.73.43] Cuando Firestore RECHAZA una cotización (no es falta de red), el motivo
+// queda en /resumenes/errores_{fecha}: {codigos:{codigo:n}, mensajes:{codigo:texto}}.
+// Así se ve en la consola de Firebase por qué una cotización no impacta. Una vez por
+// cotización y motivo (la cola reintenta cada 2 minutos). Sin red no se escribe.
+var _errConteoVistos = {};
+async function _registrarErrorConteo(item, e){
+  try{
+    if(!item || !item.id || !item.fecha) return;
+    if(typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const codigo = _kResumen(String((e && e.code) || 'sin-codigo'));
+    if(codigo === 'unavailable' || codigo === 'deadline-exceeded') return;   // red, no rechazo
+    const llave = item.id + '|' + codigo;
+    if(_errConteoVistos[llave]) return;
+    _errConteoVistos[llave] = true;
+    if(!firestoreDB || !firestoreFns) return;
+    await firestoreFns.setDoc(firestoreFns.doc(firestoreDB, 'resumenes', 'errores_' + item.fecha), {
+      tipo: 'errores', fecha: item.fecha,
+      codigos: {[codigo]: firestoreFns.increment(1)},
+      mensajes: {[codigo]: String((e && e.message) || '').slice(0, 300)},
+      ultimoAt: firestoreFns.serverTimestamp()
+    }, {merge: true});
+  }catch(_){}
+}
+
+// [v1.73.43] Antes, al terminar de vaciar, se guardaba la cola tal como estaba AL
+// EMPEZAR: una cotización que entraba mientras tanto (y no se podía subir) se borraba
+// para siempre, y una que el asesor cancelaba volvía a aparecer. Ahora solo se quitan
+// las que sí se enviaron, sobre la cola como esté al terminar. Y un solo vaciado a la vez.
+var _flushEnCurso = null;
 async function flushColaCotizaciones(){
+  if(_flushEnCurso) return _flushEnCurso;
+  _flushEnCurso = (async function(){
   const cola=getColaCotizaciones();
   if(!cola.length) return;
   if(!asesorData) return;
   try{
     await loadFirebase();
   }catch(e){return;}
-  const pendientes=[];
+  const enviadosIds = new Set();
   let enviados=0;
   for(const item of cola){
+    // Si el asesor la canceló mientras tanto, ya no está en la cola: no se sube.
+    if(!getColaCotizaciones().some(function(it){ return it.id === item.id; })) continue;
     try{
       const canal=item._canal||item.canal||'imagen';
       const clean={...item};
@@ -6062,11 +6096,12 @@ async function flushColaCotizaciones(){
       delete clean._canal;
       await persistirCotizacion(clean, canal);
       enviados++;
+      enviadosIds.add(item.id);
     }catch(e){
-      pendientes.push(item); // sigue sin red
+      _registrarErrorConteo(item, e);   // sigue en la cola
     }
   }
-  setColaCotizaciones(pendientes);
+  setColaCotizaciones(getColaCotizaciones().filter(function(it){ return !enviadosIds.has(it.id); }));
   if(enviados > 0){
     console.log('[Cotizaciones] cola vaciada, '+enviados+' enviadas.');
     // [v1.9.13 fix 1] Invalidar cache: hubo escrituras nuevas
@@ -6078,6 +6113,8 @@ async function flushColaCotizaciones(){
     // Actualizar badge de pendientes en el home
     if(typeof updatePendientesBadge === 'function') updatePendientesBadge();
   }
+  })().finally(function(){ _flushEnCurso = null; });
+  return _flushEnCurso;
 }
 
 // Reintentar cola cuando vuelva la conexión
@@ -14584,8 +14621,34 @@ function _decidirCancelacion(vig, cb){
   setTimeout(function(){
     const compartio = vig.salio();
     vig.soltar();
+    // [v1.73.43] Diagnóstico: cuántos "cancelado" avisa cada modelo de teléfono y
+    // cuántos se descontaron (cancelados) o se dejaron contados (abortSalio).
+    _diagConteo(compartio ? 'abortSalio' : 'cancelados', _plataformaDiag());
     try{ cb(compartio); }catch(e){ console.warn('[compartir] decisión:', e); }
   }, SHARE_DECISION_MS);
+}
+// [v1.73.43] "android_ALI-NX1", "ios", … El modelo sale de userAgentData (Chrome en
+// Android); el texto del navegador ya no lo trae.
+var _modeloDiag = '';
+try{
+  if(typeof navigator !== 'undefined' && navigator.userAgentData && navigator.userAgentData.getHighEntropyValues){
+    navigator.userAgentData.getHighEntropyValues(['model']).then(function(v){ _modeloDiag = (v && v.model) || ''; }).catch(function(){});
+  }
+}catch(e){}
+function _plataformaDiag(){
+  const ua = String((typeof navigator !== 'undefined' && navigator.userAgent) || '');
+  const so = /iPhone|iPad|iPod/.test(ua) ? 'ios' : (/Android/.test(ua) ? 'android' : 'otro');
+  return _kResumen(so + (_modeloDiag ? '_' + _modeloDiag : '')).slice(0, 60);
+}
+// Suma 1 en /resumenes/errores_{hoy}.{campo}.{clave}. Sin red o con error, se ignora.
+function _diagConteo(campo, clave){
+  try{
+    if(!firestoreDB || !firestoreFns) return;
+    const hoy = _hoyISO();
+    firestoreFns.setDoc(firestoreFns.doc(firestoreDB, 'resumenes', 'errores_' + hoy), {
+      tipo: 'errores', fecha: hoy, [campo]: {[clave || 'sin-dato']: firestoreFns.increment(1)}
+    }, {merge: true}).catch(function(){});
+  }catch(e){}
 }
 
 function revertirCotizacionEncolada(cotizacionId){
