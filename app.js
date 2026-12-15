@@ -2627,6 +2627,10 @@ function renderCommission(){
   if(!_sinEsquema && _iphoneSinComision(cotState.device.id, cotState.plan, cotState.tipo)){
     h += '<div class="comm-row"><span class="comm-row-label" style="font-size:11px;color:var(--label3);font-style:italic">iPhone en pospago comisiona desde plan Black</span><span></span></div>';
   }
+  // [v1.73.47] Promoción de temporada: la base solo se paga con la tienda al 100%.
+  if(!_sinEsquema && _iphonePromoTemporada(cotState.device.id, cotState.plan, cotState.tipo)){
+    h += '<div class="comm-row"><span class="comm-row-label" style="font-size:11px;color:var(--label3);font-style:italic">Promoción de temporada hasta el 31 dic: se paga si la tienda llega al 100% de Pospago Equipo</span><span></span></div>';
+  }
   
   // [v1.73.7] Incentivo de marca en PUNTOS: renglón aparte, no suma al total en pesos.
   const _pts = puntosEquipo(cotState.device.id, cotState.plan);
@@ -3191,8 +3195,18 @@ var IPHONE_POSPAGO_SIN_COMISION = ['Azul 1','Azul 2','Azul 3','Plata','Oro'];
 function _esIphone(deviceId){
   return !!deviceId && CAT.ios.some(function(d){ return d.id === deviceId; });
 }
+// [v1.73.47] PROMOCIÓN DE TEMPORADA · REGLA 9 (14 al 31 dic 2026): el iPhone 15 128GB
+// en pospago Plata SÍ comisiona la base de la Tabla 1 ($530) si la tienda llega al 100%
+// de Pospago Equipo; Diego (15-dic): también en Oro ($590). Fuera de la vigencia, de
+// estos planes o de este equipo, la regla de arriba sigue igual.
+var IPHONE_PROMO_TEMPORADA = {ids:['ip15'], planes:['Plata','Oro'], ini:'2026-12-14', fin:'2026-12-31'};
+function _iphonePromoTemporada(deviceId, planName, tipo){
+  var p = IPHONE_PROMO_TEMPORADA, hoy = _hoyISO();
+  return tipo === 'POSPAGO' && p.ids.indexOf(deviceId) >= 0 && p.planes.indexOf(planName) >= 0 && hoy >= p.ini && hoy <= p.fin;
+}
 function _iphoneSinComision(deviceId, planName, tipo){
-  return tipo === 'POSPAGO' && _esIphone(deviceId) && IPHONE_POSPAGO_SIN_COMISION.indexOf(planName) >= 0;
+  return tipo === 'POSPAGO' && _esIphone(deviceId) && IPHONE_POSPAGO_SIN_COMISION.indexOf(planName) >= 0
+    && !_iphonePromoTemporada(deviceId, planName, tipo);
 }
 function getPlanCommission(planName, deviceId, tipo){
   if(_iphoneSinComision(deviceId, planName, tipo)) return 0;
@@ -3288,7 +3302,8 @@ function calculateTotalCommission(state){
     accessoriesIncentives: accComm.incentives,
     // El bono NO entra al total: solo se cobra si la tienda llega al 100%.
     // [v1.73.42] Venta sin comisión (iPhone pospago abajo de Black) tampoco trae bono.
-    bonoValor: _iphoneSinComision(state.device.id, state.plan, state.tipo) ? 0 : getBonoValor(state.plan),
+    // [v1.73.47] La promoción de temporada solo da la comisión base: sin bono.
+    bonoValor: (_iphoneSinComision(state.device.id, state.plan, state.tipo) || _iphonePromoTemporada(state.device.id, state.plan, state.tipo)) ? 0 : getBonoValor(state.plan),
     seguro: seguroComm,
     control: controlComm,
     total: planComm + eqIncentive + accComm.total + seguroComm + controlComm

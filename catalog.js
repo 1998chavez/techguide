@@ -94,7 +94,8 @@ var MAS_VENDIDOS=['hx5d','xra7pro','hmagic8lite','xrn17sp','xrn17pro','sa17','ho
 var CAMPANA_FUERA=['ss26fe','opfindx10'];
 // [v1.73.42] Portada de la campaña del inicio: este equipo va primero, en estos dos
 // planes y plazo. null = la campaña abre con el NPI Android más caro, como antes.
-var CAMPANA_PORTADA={id:'ip15', planes:['Black','Platino'], plazo:36};
+// 15-dic: Oro y Black (antes Black y Platino).
+var CAMPANA_PORTADA={id:'ip15', planes:['Oro','Black'], plazo:36};
 
 // [v1.10.83] Ofertas Flash agrupadas por marca (home). El orden del arreglo es el
 // orden en que aparecen las marcas. Por marca se muestran los 5 equipos con mejor
