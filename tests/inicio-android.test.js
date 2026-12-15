@@ -238,15 +238,16 @@ test('campaña: los de CAMPANA_FUERA no salen aunque sean NPI', () => {
 });
 
 // [v1.73.42] 12-dic: la portada del Find X10 cambia por el iPhone 15 en Black y Platino.
-test('catálogo real: la campaña abre con el iPhone 15 en Black y Platino a 36, sigue el Reno 16, sin Find X10 ni S26 FE', () => {
+// [v1.73.47] 15-dic: la portada pasa a Oro y Black (Oro primero).
+test('catálogo real: la campaña abre con el iPhone 15 en Oro y Black a 36, sigue el Reno 16, sin Find X10 ni S26 FE', () => {
   const r = plano(cargar().campanaEquipos());
   const ids = r.map((x) => x.id);
   assert.deepEqual(ids.slice(0, 2), ['ip15', 'opreno16']);
   assert.equal(ids.includes('opfindx10'), false);
   assert.equal(ids.includes('ss26fe'), false);
   assert.equal(r[0].os, 'ios');
-  assert.deepEqual([r[0].a.plan, r[0].a.plazo, r[0].a.promo, r[0].b.plan, r[0].b.plazo, r[0].b.promo], ['Black', 36, 8978.87, 'Platino', 36, 7758.34]);
-  assert.deepEqual([r[0].a.eng, r[0].b.eng], [4489, 3879]);
+  assert.deepEqual([r[0].a.plan, r[0].a.plazo, r[0].a.promo, r[0].b.plan, r[0].b.plazo, r[0].b.promo], ['Oro', 36, 9568.74, 'Black', 36, 8978.87]);
+  assert.deepEqual([r[0].a.eng, r[0].b.eng], [4784, 4489]);
   assert.ok(r.slice(1).every((x) => x.os === 'android' && x.a.plan === 'Plata' && x.b.plan === 'Oro'));
 });
 
