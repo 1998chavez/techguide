@@ -2922,31 +2922,22 @@ async function enviarCotizacionTexto(msg, cotizacionId, hasCRM){
   
   // Si el dispositivo soporta navigator.share con texto, usarlo (Android/iOS modernos)
   if(navigator.share){
-    const vig = _vigilarSalidaDeApp();   // [v1.73.41]
     try{
       await navigator.share({
         title: 'Cotización Prime MX',
         text: msg
       });
-      vig.soltar();
       // Share exitoso: la cotización ya está encolada/persistiéndose
       return;
     }catch(e){
-      // Si el asesor canceló el selector, NO contar la cotización
-      // [v1.73.41] ...salvo que haya salido a otra app: entonces sí lo envió.
+      // [v1.73.48] "Cancelado" ya no descuenta (ver _avisoCancelado).
       if(e.name === 'AbortError'){
-        _decidirCancelacion(vig, function(compartio){
-          if(compartio) return;
-          if(cotizacionId && typeof revertirCotizacionEncolada === 'function'){
-            revertirCotizacionEncolada(cotizacionId);
-          }
-          if(hasCRM && typeof cancelScheduledModal === 'function'){
-            cancelScheduledModal();
-          }
-        });
+        _avisoCancelado();
+        if(hasCRM && typeof cancelScheduledModal === 'function'){
+          cancelScheduledModal();
+        }
         return;
       }
-      vig.soltar();
       // Otro error (no AbortError): caer al fallback wa.me
       console.warn('[enviarCotizacionTexto] navigator.share falló, fallback:', e.message);
     }
@@ -5991,6 +5982,9 @@ const _cotContadasHoy = {};
 // [v1.73.33] opc (opcional) = {payload, clave}: la cotización de servicio manda su
 // registro ya armado. Sin opc todo sigue igual que antes (equipo desde cotState).
 async function registrarCotizacion(canal, opc){
+  // [v1.73.48] Misma cotización (misma vista previa) ya contada en esta sesión: no se
+  // vuelve a contar ni a encolar.
+  if(opc && opc.payload && opc.payload.id && _cotContadasHoy[opc.payload.id]) return true;
   // [v1.10.3 BUG #5 FIX] Deduplicación por doble-tap (mismo canal en <3s).
   // Nótese: canales distintos (texto Y imagen) del mismo combo SÍ se permiten
   // — son flujos legítimos diferentes, y la lógica de persistirCotizacion ya
@@ -14537,45 +14531,32 @@ async function shareFlyerImage(){
     // Es el mismo patrón que usamos en flujo de texto desde v1.10.3.
     // [v1.73.34] Se registra ESTE mismo payload: antes registrarCotizacion armaba otro
     // con id distinto y, si el asesor cancelaba, la reversión no encontraba nada.
-    const payloadPreShare = buildCotizacionPayload('imagen');
-    const cotizacionId = payloadPreShare ? payloadPreShare.id : null;
+    // [v1.73.48] La misma vista previa es la misma cotización (reintentar no cuenta doble).
+    const payloadPreShare = _payloadDeVistaPrevia(function(){ return buildCotizacionPayload('imagen'); });
     // Encolar y disparar persistencia (async, en background)
     _registradaImagen = true;
     registrarCotizacion('imagen', {payload: payloadPreShare}).catch(function(e){
       console.warn('[registrarCotizacion imagen pre-share] error:', e);
     });
     
-    const vig = _vigilarSalidaDeApp();   // [v1.73.41]
     try{
       await navigator.share({
         files: [file],
         title: 'Cotización Prime MX',
         text: 'Cotización para ' + (cotState.device.name || 'tu equipo')
       });
-      vig.soltar();
       // Share exitoso → la cotización ya está encolada/persistiéndose, todo bien
       closeFlyerPreview();
       // El listener visibilitychange ya está armado; al regresar abrirá el modal
       return;
     }catch(e){
-      // [v1.10.15] Usuario canceló el share → REVERTIR la cotización encolada
-      // para no contar una cotización que el cliente nunca recibió.
-      // [v1.73.41] Si salió a otra app, sí la envió: se queda contada y se cierra
-      // la vista previa, igual que cuando el sistema avisa que se compartió.
+      // [v1.73.48] "Cancelado" ya no descuenta (ver _avisoCancelado). La vista previa
+      // se queda abierta por si de verdad canceló y quiere reintentar.
       if(e.name === 'AbortError'){
-        _decidirCancelacion(vig, function(compartio){
-          if(compartio){
-            if(document.getElementById('flyer-preview-overlay').classList.contains('show') && _flyerModo === 'cot') closeFlyerPreview();
-            return;
-          }
-          if(cotizacionId){
-            revertirCotizacionEncolada(cotizacionId);
-          }
-          if(_hasCRM) cancelScheduledModal();
-        });
+        _avisoCancelado();
+        if(_hasCRM) cancelScheduledModal();
         return;
       }
-      vig.soltar();
       // Cualquier otro error: cancelar modal pero la cotización SÍ se cuenta
       // (porque algo intermedio falló, no fue cancelación deliberada del asesor)
       if(_hasCRM) cancelScheduledModal();
@@ -14593,7 +14574,7 @@ async function shareFlyerImage(){
   // (sin cambio de app, sin background, no hay problema con await async)
   // [v1.73.34] Si ya se registró antes del selector (y el share falló por otra cosa
   // que no fue cancelar), no se vuelve a registrar.
-  if(!_registradaImagen) registrarCotizacion('imagen').catch(function(e){
+  if(!_registradaImagen) registrarCotizacion('imagen', {payload: _payloadDeVistaPrevia(function(){ return buildCotizacionPayload('imagen'); })}).catch(function(e){
     console.warn('[registrarCotizacion imagen download] error final:', e);
   });
   // En fallback NO hay cambio de app → visibilitychange no se va a disparar.
@@ -14611,36 +14592,24 @@ async function shareFlyerImage(){
 // [v1.10.15] Revertir una cotización encolada (cuando el asesor cancela el share).
 // Saca el item de la cola local en localStorage e intenta también borrar el doc
 // de Firestore si ya alcanzó a crearse (best-effort, sin bloquear).
-// [v1.73.41] ¿CANCELÓ O SÍ COMPARTIÓ? En algunos Android el sistema le avisa al
-// navegador "cancelado" (AbortError) aunque el asesor sí eligió WhatsApp y envió
-// (visto en un Honor con "Honor Share": la ejecutiva envió la imagen, regresó y la
-// vista previa seguía abierta y su "cotizaste hoy" en 0). Desde v1.73.34 ese aviso
-// borraba la cotización. Ahora, si mientras el selector estaba abierto TechGuide
-// pasó a segundo plano (se fue a WhatsApp u otra app), se toma como ENVIADA y se
-// cuenta; solo se revierte cuando el selector se cerró sin salir de TechGuide.
-// Se decide 2 s después del aviso porque puede llegar antes de que la app pase a
-// segundo plano; con la app en segundo plano el reloj se detiene y se decide al
-// regresar. Si el sistema cierra la app antes, la cotización queda contada.
-const SHARE_DECISION_MS = 2000;
-function _vigilarSalidaDeApp(){
-  let salio = document.visibilityState === 'hidden';
-  const f = function(){ if(document.visibilityState === 'hidden') salio = true; };
-  document.addEventListener('visibilitychange', f);
-  return {
-    salio: function(){ return salio || document.visibilityState === 'hidden'; },
-    soltar: function(){ document.removeEventListener('visibilitychange', f); }
-  };
+// [v1.73.48] UN "CANCELADO" YA NO DESCUENTA LA COTIZACIÓN. El navegador no puede saber
+// si el asesor envió: con algunos teléfonos (Honor) el sistema avisa "cancelado"
+// aunque sí se envió, y con WhatsApp en ventana emergente TechGuide ni siquiera pasa
+// a segundo plano, así que ese aviso es idéntico al de una cancelación real. Desde
+// v1.73.34 ese aviso borraba cotizaciones enviadas (v1.73.41 solo cubría el caso en
+// que la app se iba a segundo plano). Ahora la cotización cuenta al tocar Compartir /
+// Enviar, como antes de v1.73.34, y el aviso solo se anota para diagnóstico.
+// Para que cancelar y reintentar no cuente doble, la MISMA vista previa es la misma
+// cotización (_payloadDeVistaPrevia) y registrarCotizacion ignora un id ya contado.
+function _avisoCancelado(){
+  _diagConteo('avisoCancelado', _plataformaDiag());
 }
-// Tras un AbortError: cb(true) si sí se compartió (salió de la app), cb(false) si canceló.
-function _decidirCancelacion(vig, cb){
-  setTimeout(function(){
-    const compartio = vig.salio();
-    vig.soltar();
-    // [v1.73.43] Diagnóstico: cuántos "cancelado" avisa cada modelo de teléfono y
-    // cuántos se descontaron (cancelados) o se dejaron contados (abortSalio).
-    _diagConteo(compartio ? 'abortSalio' : 'cancelados', _plataformaDiag());
-    try{ cb(compartio); }catch(e){ console.warn('[compartir] decisión:', e); }
-  }, SHARE_DECISION_MS);
+var _vpCot = { blob: null, payload: null };
+function _payloadDeVistaPrevia(armar){
+  if(_vpCot.blob && _vpCot.blob === lastGeneratedBlob && _vpCot.payload) return _vpCot.payload;
+  const p = armar();
+  _vpCot = { blob: lastGeneratedBlob || null, payload: p || null };
+  return p;
 }
 // [v1.73.43] "android_ALI-NX1", "ios", … El modelo sale de userAgentData (Chrome en
 // Android); el texto del navegador ya no lo trae.
@@ -14666,6 +14635,8 @@ function _diagConteo(campo, clave){
   }catch(e){}
 }
 
+// [v1.73.48] Ya no se llama al compartir (un "cancelado" no descuenta, ver
+// _avisoCancelado). Se queda para revertir a mano una cotización si hiciera falta.
 function revertirCotizacionEncolada(cotizacionId){
   if(!cotizacionId) return;
   // [v1.73.37] Bajar también el "cotizaste hoy" del asesor (solo si esta cotización
@@ -15105,31 +15076,21 @@ async function svCompartirImagen(){
   const c = _svUltima.c;
   const nombre = 'cotizacion-servicio-primemx-' + Date.now() + '.png';
   const file = new File([lastGeneratedBlob], nombre, { type: 'image/png' });
-  const payload = svPayload('imagen', c);
+  const payload = _payloadDeVistaPrevia(function(){ return svPayload('imagen', c); });   // [v1.73.48]
   const opc = { payload: payload, clave: svClave(c) };
   let registrada = false;
   if(navigator.canShare && navigator.canShare({ files: [file] })){
     registrada = true;
     registrarCotizacion('imagen', opc).catch(function(e){ console.warn('[servicio imagen] registro:', e); });
-    const vig = _vigilarSalidaDeApp();   // [v1.73.41]
     try{
       await navigator.share({ files: [file], title: 'Cotización Prime MX', text: 'Cotización ' + c.plan.nombre });
-      vig.soltar();
       closeFlyerPreview();
       return;
     }catch(e){
       if(e && e.name === 'AbortError'){
-        // [v1.73.41] Si salió a otra app, sí la envió (ver _vigilarSalidaDeApp).
-        _decidirCancelacion(vig, function(compartio){
-          if(compartio){
-            if(document.getElementById('flyer-preview-overlay').classList.contains('show') && _flyerModo === 'servicio') closeFlyerPreview();
-            return;
-          }
-          if(payload) revertirCotizacionEncolada(payload.id);
-        });
+        _avisoCancelado();   // [v1.73.48] ya no descuenta
         return;
       }
-      vig.soltar();
     }
   }
   // Sin share del sistema (escritorio) o falló: se descarga.
