@@ -82,30 +82,43 @@ test('sin red no se registra error (no es un rechazo de Firestore)', async () =>
   assert.equal(escrito.length, 0);
 });
 
-// [v1.73.43] Cada "cancelado" que avisa el teléfono queda contado por modelo en
-// /resumenes/errores_{fecha}: cancelados (se descontó) o abortSalio (avisó
-// cancelado pero se fue a otra app: se dejó contada). Así se ve en qué teléfonos
-// se están descontando cotizaciones.
-test('el aviso de "cancelado" queda registrado por modelo, se haya descontado o no', async () => {
+// [v1.73.48] Un "cancelado" ya no descuenta: solo se anota por modelo en
+// /resumenes/errores_{fecha}.avisoCancelado. Y la misma vista previa es la misma
+// cotización: reintentar no cuenta doble.
+function ctxCancel() {
   const escrito = [];
-  const timers = [];
   const ctx = { console: { log() {}, warn() {} }, Date, String, Object,
     navigator: { onLine: true, userAgent: 'Mozilla/5.0 (Linux; Android 10; K) Chrome/131' },
-    document: { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} },
     firestoreDB: {}, firestoreFns: { doc: (db, col, id) => ({ col, id }), increment: (n) => ({ inc: n }), serverTimestamp: () => 'TS',
       setDoc: async (ref, data, opt) => { escrito.push({ ref, data: plano(data), opt: plano(opt) }); } },
-    setTimeout: (fn) => timers.push(fn), SHARE_DECISION_MS: 2000, _modeloDiag: 'ALI-NX1' };
+    _modeloDiag: 'ALI-NX1', lastGeneratedBlob: null };
   vm.createContext(ctx);
-  vm.runInContext(['_kResumen', '_hoyISO', '_plataformaDiag', '_diagConteo', '_vigilarSalidaDeApp', '_decidirCancelacion'].map(fnTope).join('\n'), ctx);
-  const res = [];
-  ctx._decidirCancelacion({ salio: () => false, soltar() {} }, (c) => res.push(c));
-  ctx._decidirCancelacion({ salio: () => true, soltar() {} }, (c) => res.push(c));
-  timers.forEach((f) => f());
+  vm.runInContext(['_kResumen', '_hoyISO', '_plataformaDiag', '_diagConteo', '_avisoCancelado', '_payloadDeVistaPrevia'].map(fnTope).join('\n')
+    + '\nvar _vpCot = { blob: null, payload: null };', ctx);
+  return { ctx, escrito };
+}
+
+test('el aviso de "cancelado" solo se anota por modelo, no descuenta nada', async () => {
+  const { ctx, escrito } = ctxCancel();
+  ctx._avisoCancelado();
   await new Promise((r) => setImmediate(r));
-  assert.deepEqual(res, [false, true]);
-  const hoy = ctx._hoyISO();
-  assert.deepEqual(escrito.map((w) => [w.ref.col, w.ref.id]), [['resumenes', 'errores_' + hoy], ['resumenes', 'errores_' + hoy]]);
-  assert.deepEqual(escrito[0].data.cancelados, { 'android_ALI-NX1': { inc: 1 } });
-  assert.deepEqual(escrito[1].data.abortSalio, { 'android_ALI-NX1': { inc: 1 } });
-  assert.deepEqual(escrito[0].opt, { merge: true });
+  assert.equal(escrito.length, 1);
+  assert.equal(escrito[0].ref.id, 'errores_' + ctx._hoyISO());
+  assert.deepEqual(escrito[0].data.avisoCancelado, { 'android_ALI-NX1': { inc: 1 } });
+  assert.ok(!/revertirCotizacionEncolada\(/.test(fnTope('enviarCotizacionTexto') + fnTope('shareFlyerImage') + fnTope('svCompartirImagen')), 'compartir ya no revierte');
+});
+
+test('la misma vista previa da la misma cotización; una vista previa nueva, otra', () => {
+  const { ctx } = ctxCancel();
+  let n = 0;
+  const armar = () => ({ id: 'C' + (++n) });
+  ctx.lastGeneratedBlob = { b: 1 };
+  const a = ctx._payloadDeVistaPrevia(armar), b = ctx._payloadDeVistaPrevia(armar);
+  assert.equal(a.id, 'C1'); assert.equal(b.id, 'C1');
+  ctx.lastGeneratedBlob = { b: 2 };
+  assert.equal(ctx._payloadDeVistaPrevia(armar).id, 'C2');
+});
+
+test('registrarCotizacion no vuelve a contar un id que ya contó', async () => {
+  assert.match(fnTope('registrarCotizacion'), /opc\.payload\.id && _cotContadasHoy\[opc\.payload\.id\]\) return true;/);
 });

@@ -138,8 +138,10 @@ test('envíos de equipo: se registra y se revierte con el MISMO id', () => {
   assert.ok(!/_cola\[_cola\.length - 1\]/.test(cotSend), 'ya no se adivina el id por la cola');
   const share = fnTope('shareFlyerImage');
   assert.ok(/registrarCotizacion\('imagen', \{payload: payloadPreShare\}\)/.test(share));
-  assert.ok(/revertirCotizacionEncolada\(cotizacionId\)/.test(share));
-  assert.ok(/if\(!_registradaImagen\) registrarCotizacion\('imagen'\)/.test(share), 'no se registra dos veces si el share falla');
+  // [v1.73.48] Un "cancelado" ya no revierte; la vista previa da siempre la misma cotización.
+  assert.ok(!/revertirCotizacionEncolada\(/.test(share));
+  assert.ok(/_payloadDeVistaPrevia\(function\(\)\{ return buildCotizacionPayload\('imagen'\); \}\)/.test(share));
+  assert.ok(/if\(!_registradaImagen\) registrarCotizacion\('imagen', \{payload: _payloadDeVistaPrevia/.test(share), 'no se registra dos veces si el share falla');
   // [v1.73.38] Se suma con la tienda del registro del colaborador (real), la que guarda el documento.
   assert.ok(/tx\.set\(resRef, _resumenCambios\(real, 1\), \{merge:true\}\);/.test(fnTope('persistirCotizacion')));
 });
