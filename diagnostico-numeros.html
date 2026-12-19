@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Diagnóstico de números · TechGuide</title>
+<!-- Página aparte (no es parte de la app ni del service worker de versiones): mide cuánto
+     tarda y cuánto pesa lo que bajan el inicio y el dashboard de un mando. Solo lee. -->
+<style>
+  :root{ --tx:#0f172a; --mu:#64748b; --ln:#e2e8f0; --ok:#15803d; --mal:#b91c1c; --az:#0057b8; }
+  *{ box-sizing:border-box; }
+  body{ margin:0; font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:var(--tx); background:#f8fafc; }
+  main{ max-width:560px; margin:0 auto; padding:18px 16px 40px; }
+  h1{ font-size:20px; margin:0 0 4px; }
+  .sub{ color:var(--mu); font-size:13px; margin:0 0 14px; }
+  table{ width:100%; border-collapse:collapse; background:#fff; border:1px solid var(--ln); border-radius:10px; overflow:hidden; }
+  td{ padding:9px 10px; border-top:1px solid var(--ln); vertical-align:top; }
+  tr:first-child td{ border-top:0; }
+  td.n{ text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; font-weight:600; }
+  td small{ display:block; color:var(--mu); font-weight:400; }
+  .lento{ color:var(--mal); } .bien{ color:var(--ok); }
+  .btns{ display:flex; gap:8px; margin:14px 0; }
+  button{ flex:1; padding:11px; border-radius:9px; border:1px solid var(--az); background:var(--az); color:#fff; font:600 15px system-ui,sans-serif; }
+  button.sec{ background:#fff; color:var(--az); }
+  button:disabled{ opacity:.5; }
+  pre{ white-space:pre-wrap; font-size:12px; color:var(--mu); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Diagnóstico de números</h1>
+  <p class="sub" id="quien">Leyendo sesión…</p>
+  <table id="tabla"></table>
+  <div class="btns">
+    <button id="repetir" disabled>Repetir</button>
+    <button id="copiar" class="sec" disabled>Copiar resultado</button>
+  </div>
+  <pre id="nota"></pre>
+</main>
+<script type="module">
+const CFG = { apiKey: "AIzaSyC9qhK78TKkLUu_gcN3WRwyKV8-mTk1Lsc", authDomain: "techguide-primemx.firebaseapp.com", projectId: "techguide-primemx",
+  storageBucket: "techguide-primemx.firebasestorage.app", messagingSenderId: "53436933819", appId: "1:53436933819:web:fef1e0299e41c136c5ab9e" };
+const BASE = 'https://firestore.googleapis.com/v1/projects/' + CFG.projectId + '/databases/(default)/documents';
+// Mapas por tienda del resumen del día (los que filtra el dashboard de un mando).
+const MAPAS_TIENDA = ['tienda', 'asesorTienda', 'planTienda', 'porTiendaHora', 'equipoTienda', 'portabilidadTienda', 'seguroTienda',
+  'controlTienda', 'accesoriosTienda', 'accesoriosTopTienda', 'tipoOpTienda', 'servicioTienda'];
+
+const kResumen = (s) => String(s || '').replace(/[\/\.\[\]\$#\*~`]/g, '_').replace(/\s+/g, '_');
+const claveTienda = (s) => String(s == null ? '' : s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase()
+  .replace(/[^A-Z0-9]+/g, ' ').trim().replace(/^PRM TDA(\s+|$)/, '').replace(/\s+/g, ' ');
+const iso = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+const diasSemana = () => { const h = new Date(); h.setHours(0, 0, 0, 0); const l = new Date(h); l.setDate(h.getDate() - ((h.getDay() + 6) % 7));
+  const out = []; for (const d = new Date(l); d <= h; d.setDate(d.getDate() + 1)) out.push(iso(d)); return out; };
+const kb = (n) => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.round(n / 1024) + ' KB';
+const seg = (ms) => ms >= 1000 ? (ms / 1000).toFixed(1) + ' s' : Math.round(ms) + ' ms';
+const campos = (v) => (v && typeof v === 'object') ? Object.keys(v).reduce((s, k) => s + campos(v[k]), 0) : 1;
+const reloj = async (fn) => { const t = performance.now(); const r = await fn(); return { ms: performance.now() - t, r }; };
+
+let ses = null;
+try { ses = JSON.parse(localStorage.getItem('primemx_sesion_v1') || 'null'); } catch (e) {}
+const rol = String((ses && ses.rol) || '').toLowerCase();
+const tiendas = !ses ? [] : (rol === 'regional' && Array.isArray(ses.tiendasAsignadas) && ses.tiendasAsignadas.length)
+  ? ses.tiendasAsignadas.filter(Boolean) : [ses.tienda || ses.sucursal].filter(Boolean);
+const filas = [], tabla = document.getElementById('tabla');
+const fila = (titulo, detalle, valor, lento) => {
+  filas.push(titulo + ': ' + valor + (detalle ? ' (' + detalle + ')' : ''));
+  const tr = tabla.insertRow(); const a = tr.insertCell(), b = tr.insertCell();
+  a.innerHTML = titulo + (detalle ? '<small>' + detalle + '</small>' : ''); b.className = 'n ' + (lento === true ? 'lento' : lento === false ? 'bien' : '');
+  b.textContent = valor;
+};
+
+async function rest(docs, mask) {
+  const body = { documents: docs.map((d) => 'projects/' + CFG.projectId + '/databases/(default)/documents/resumenes/' + d) };
+  if (mask) body.mask = { fieldPaths: mask };
+  const r = await fetch(BASE + ':batchGet?key=' + CFG.apiKey, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const txt = await r.text();
+  if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + txt.slice(0, 120));
+  return { bytes: txt.length, data: JSON.parse(txt) };
+}
+
+async function medir() {
+  document.getElementById('repetir').disabled = document.getElementById('copiar').disabled = true;
+  tabla.innerHTML = ''; filas.length = 0;
+  const c = navigator.connection || {};
+  const red = [c.effectiveType, c.downlink ? c.downlink + ' Mbps' : '', c.rtt ? c.rtt + ' ms' : ''].filter(Boolean).join(' · ') || 'sin dato';
+  filas.push('TechGuide diagnóstico de números · ' + new Date().toLocaleString('es-MX'));
+  filas.push((ses ? ses.attuid + ' · ' + rol + ' · ' + tiendas.length + ' tienda(s)' : 'sin sesión') + ' · red ' + red);
+  fila('Red del teléfono', navigator.userAgent.replace(/^.*?\(([^)]*)\).*$/, '$1').slice(0, 60), red);
+  try {
+    const sdk = await reloj(async () => {
+      const app = await import('https://www.gstatic.com/firebasejs/10.13.0/firebase-app.js');
+      const fs = await import('https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js');
+      return { fs, db: fs.getFirestore(app.getApps().length ? app.getApp() : app.initializeApp(CFG)) };
+    });
+    fila('Cargar Firebase', 'librerías de Google', seg(sdk.ms), sdk.ms > 3000);
+    const { fs, db } = sdk.r;
+    const leer = (id) => fs.getDoc(fs.doc(db, 'resumenes', id));
+    const chico = 'asesor_' + kResumen(String((ses && ses.attuid) || 'X').toUpperCase());
+    const c1 = await reloj(() => leer(chico));
+    fila('Documento chico, 1ª lectura', 'incluye abrir la conexión', seg(c1.ms), c1.ms > 3000);
+    const c2 = await reloj(() => leer(chico));
+    fila('Documento chico, 2ª lectura', 'solo la ida y vuelta', seg(c2.ms), c2.ms > 1500);
+    const hoy = iso(new Date());
+    const h = await reloj(() => leer(hoy));
+    const dh = h.r.exists() ? h.r.data() : {};
+    fila('Resumen del día (todo el país)', 'lo que baja el inicio de un mando · ' + campos(dh).toLocaleString('es-MX') + ' datos · ' + kb(JSON.stringify(dh).length),
+      seg(h.ms), h.ms > 2000);
+    const dias = diasSemana();
+    const s = await reloj(() => Promise.all(dias.map(leer)));
+    const kbSem = s.r.reduce((t, x) => t + (x.exists() ? JSON.stringify(x.data()).length : 0), 0);
+    fila('Semana completa (todo el país)', 'lo que baja el dashboard "Esta semana" · ' + dias.length + ' días · ' + kb(kbSem), seg(s.ms), s.ms > 3000);
+    if (!tiendas.length) { fila('Solo sus tiendas', 'no aplica: la sesión no es de gerente ni regional', '—'); return; }
+    // Lo mismo, pero pidiendo solo las tiendas del mando (sin cambiar datos ni pantallas).
+    const t1 = await reloj(() => rest([hoy], ['total', 'tienda']));
+    const llavesHoy = Object.keys(((((t1.r.data[0] || {}).found || {}).fields || {}).tienda || {}).mapValue?.fields || {});
+    const mias = new Set(tiendas.map(claveTienda));
+    const llaves = llavesHoy.filter((k) => mias.has(claveTienda(k)));
+    const mask = ['total'].concat(...llaves.map((k) => MAPAS_TIENDA.map((m) => m + '.`' + k + '`')));
+    fila('Lista de tiendas del día', 'paso previo · ' + llavesHoy.length + ' tiendas en el país, ' + llaves.length + ' suyas · ' + kb(t1.r.bytes), seg(t1.ms), t1.ms > 2000);
+    // Mismo formato de red para comparar: el día completo contra la semana de sus tiendas.
+    const t3 = await reloj(() => rest([hoy]));
+    fila('Resumen del día completo, por red', 'mismo formato que la fila siguiente · ' + kb(t3.r.bytes), seg(t3.ms), t3.ms > 2000);
+    const t2 = await reloj(() => rest(dias, mask));
+    fila('Semana, solo sus tiendas, por red', dias.length + ' días · ' + kb(t2.r.bytes), seg(t2.ms), t2.ms > 2000);
+  } catch (e) {
+    fila('Error', String(e && e.message || e).slice(0, 140), '✕', true);
+  } finally {
+    document.getElementById('repetir').disabled = document.getElementById('copiar').disabled = false;
+  }
+}
+
+document.getElementById('quien').textContent = ses ? (ses.name || ses.attuid) + ' · ' + rol + ' · ' + tiendas.length + ' tienda(s)'
+  : 'Sin sesión de TechGuide en este navegador: abrir TechGuide, iniciar sesión y volver a esta página.';
+document.getElementById('repetir').onclick = medir;
+document.getElementById('copiar').onclick = async () => {
+  const txt = filas.join('\n');
+  try { await navigator.clipboard.writeText(txt); document.getElementById('nota').textContent = 'Copiado.'; }
+  catch (e) { document.getElementById('nota').textContent = txt; }
+};
+medir();
+</script>
+</body>
+</html>
