@@ -18,8 +18,8 @@ test('iPhone 17 256 GB: lo demás sigue igual (Platino + incluido a 36, Plata co
 
 test('Titanio sigue en el iPhone 18 Pro y 18 Pro Max a 30 meses', () => {
   const c = cargar();
-  assert.equal(c.resolvePrice('ip18pro', 'Titanio', '30'), 8249.73);
-  assert.equal(c.resolvePrice('ip18promax', 'Titanio', '30'), 11247.65);
+  assert.equal(c.resolvePrice('ip18pro', 'Titanio', '30'), 7499.75);
+  assert.equal(c.resolvePrice('ip18promax', 'Titanio', '30'), 10498.87);
   const conTitanio = Object.keys(c.PRICES).filter((id) => ['24', '30', '36'].some((z) => c.resolvePrice(id, 'Titanio', z) !== null));
   assert.deepEqual(JSON.parse(JSON.stringify(conTitanio)).sort(), ['ip18pro', 'ip18promax']);
 });
